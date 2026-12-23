@@ -1,0 +1,36 @@
+# Ghostty Config — Blood Edition
+theme = dark
+
+background = #10080b
+foreground = #f4e8ea
+cursor-color = #eb263e
+cursor-text = #10080b
+selection-background = #5e1320
+selection-foreground = #f4e8ea
+
+palette = 0=#10080b
+palette = 1=#eb263e
+palette = 2=#ffb478
+palette = 3=#ff844a
+palette = 4=#dc4a62
+palette = 5=#ff6e60
+palette = 6=#e07a88
+palette = 7=#c4a0a6
+palette = 8=#56343c
+palette = 9=#ff3d54
+palette = 10=#ffc696
+palette = 11=#ff9f6e
+palette = 12=#f0687e
+palette = 13=#ff8a7e
+palette = 14=#f29ca8
+palette = 15=#f4e8ea
+
+font-family = "JetBrainsMono Nerd Font"
+font-size = 11
+window-padding-x = 12
+window-padding-y = 10
+window-decoration = true
+window-theme = dark
+mouse-hide-while-typing = true
+copy-on-select = clipboard
+scrollback-limit = 10000000

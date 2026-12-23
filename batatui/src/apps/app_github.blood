@@ -1,0 +1,85 @@
+namespace batatui
+
+@derive(std.Json)
+pub struct Pull {
+    pub number: u64
+    pub title: str
+    pub html_url: str
+}
+
+// Keep control characters from the network out of the terminal stream.
+priv fn safe_field(raw: str) -> str {
+    let result = ""
+    for cp in raw.chars() {
+        if cp >= 32 && (cp < 127 || cp >= 160) { std.text.push_char(mut result,std.text.Char(cp)) }
+    }
+    result
+}
+priv fn load_pulls(mut p: Program, data: str) {
+    let pulls = std.json.decode<Vec<Pull>>(data) catch {
+        std.json.Bad { .. } => { p.status = "Error(\"Could not load pull requests\")"; return }
+    }
+    p.status = "Loaded"
+    p.pulls = move pulls
+    p.n = 0
+}
+pub fn Program.github(mut p: Program, mut b: Buffer) {
+    let a = split(b.area,.Vertical,[.Length(1),.Fill(1)],0)
+    b.paint(a[0],active_style())
+    b.label(a[0],"Batatui async example",.Center,mods(BOLD))
+    let state = line(p.status)
+    state.alignment = .Some(.Right)
+    let block = Block { titles: [line("Pull Requests"),state],bottom_titles: [line("j/k to scroll, q to quit")] }
+    block.render(a[1],mut b)
+    let table = Table { rows: [],widths: [.Length(5),.Fill(1),.Max(49)],symbol: plain(">>"),
+        spacing: .Always,row_highlight: Style { bg: garnet() } }
+    for pr in p.pulls {
+        table.rows.push(row(["${pr.number}",safe_field(pr.title),safe_field(pr.html_url)]))
+    }
+    if !p.pulls.is_empty() { p.selection.select(.Some(p.n)) }
+    table.render(block.inner(a[1]),mut b,mut p.selection)
+}
+
+priv struct GithubApp {
+    program: Program
+    child: std.sys.IoChild
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+impl Application for GithubApp {
+    fn view(mut g: Self, mut frame: Frame, now: std.time.Timestamp) { g.program.draw(mut frame,std.time.utc(now).date) }
+    fn on_event(mut g: Self, event: Event, area: Rect) -> Action {
+        if event is .Tick && g.program.status == "Loading" {
+            let size = g.child.read_stdout_within(mut g.bytes,0) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => { return .Continue }
+                std.sys.IoError { .. } => { g.program.status = "Error(\"Read failed\")"; return .Redraw }
+            }
+            if size > 0 { return .Continue }
+            load_pulls(mut g.program,g.bytes.to_str() ?? "")
+            return .Redraw
+        }
+        g.program.handle(event,area)
+    }
+}
+priv fn run_github() needs { std.sys.Process, std.sys.Clock, std.os.Libc, std.sys.Tty, std.sys.Stdio } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-q","-fsSL","--max-time","12","--max-filesize","4194304","-H","Accept: application/vnd.github+json",
+        "https://api.github.com/repos/ratatui/ratatui/pulls?sort=updated&direction=desc"]
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }) catch {
+        std.sys.IoError { .. } => {
+            let fallback = App { name: "async-github",apps: true,program: Program { name: "async-github",status: "Error(\"Cannot start curl\")" } }
+            run_app(mut fallback,Options {})?
+            return
+        }
+    }
+    let g = GithubApp { program: Program { name: "async-github",status: "Loading" },child: move child }
+    defer { std.sys.IoChild.abort(move g.child) }
+    run_app(mut g,Options { tick_ms: 16 })?
+}
+test "GitHub data permits additional fields and excludes terminal controls" {
+    let p = Program.new("async-github",0,0)
+    load_pulls(mut p,"[{\"number\":17,\"title\":\"hi\\u001b[0m\",\"html_url\":\"https://example.com\",\"other\":1}]")
+    assert p.status == "Loaded"
+    assert safe_field(p.pulls[0].title) == "hi[0m"
+    load_pulls(mut p,"{}")
+    assert p.status.starts_with("Error")
+}

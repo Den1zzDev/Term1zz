@@ -1,0 +1,80 @@
+namespace batatui
+
+pub struct CalendarEventStore { pub events: Map<i64,Style> = Map.new() }
+pub fn CalendarEventStore.add(mut store: CalendarEventStore, date: std.time.Date, style: Style) {
+    store.events.insert(std.time.days_from_civil(date),style)
+}
+pub struct Monthly {
+    pub date: std.time.Date
+    pub events: CalendarEventStore = CalendarEventStore {}
+    pub style: Style = Style {}
+    pub month_header: Option<Style> = .None
+    pub weekdays: Option<Style> = .None
+    pub surrounding: Option<Style> = .None
+}
+priv fn month_start(date: std.time.Date) -> (i64,u64) {
+    let first = std.time.days_from_civil(date)-date.day.to_i64()+1
+    let offset = (((first+4)%7+7)%7).to_u64()
+    (first-offset.to_i64(),offset)
+}
+pub fn Monthly.height(m: Monthly) -> u64 {
+    let (_,offset) = month_start(m.date)
+    let weeks = (offset+std.time.days_in_month(m.date.year,m.date.month).to_u64()+6)/7
+    let header: u64 = if m.month_header.is_some() { 1 } else { 0 }
+    weeks+header+if m.weekdays.is_some() { 1 } else { 0 }
+}
+pub fn Monthly.render(m: Monthly, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    let row_index: u64 = 0
+    if m.month_header is .Some(style) {
+        let title = "${std.time.month_long(m.date.month)} ${m.date.year}"
+        Line { spans: [plain(title)], style, alignment: .Some(.Center) }.render(a.row(0),mut b)
+        row_index += 1
+    }
+    if m.weekdays is .Some(style) {
+        let _ = b.write(a.row(row_index)," Su Mo Tu We Th Fr Sa",style)
+        row_index += 1
+    }
+    let (start,_) = month_start(m.date)
+    let bg = Style { bg: m.style.bg }
+    for i in row_index..min(a.h,m.height()) {
+        let l = Line {}
+        for j in 0..7 {
+            let days = start+((i-row_index)*7+j).to_i64()
+            let date = std.time.civil_from_days(days)
+            l.spans.push(span(" ",if j == 0 { Style {} } else { bg }))
+            if date.month != m.date.month && m.surrounding.is_none() {
+                l.spans.push(span("  ",bg))
+            } else {
+                let st = m.style
+                if date.month != m.date.month { st = st.patch(m.surrounding ?? Style {}) }
+                let s = if date.day < 10 { " ${date.day.to_u64()}" } else { "${date.day.to_u64()}" }
+                l.spans.push(span(s,st.patch(m.events.events.lookup(days) ?? Style {})))
+            }
+        }
+        l.render(a.row(i),mut b)
+    }
+}
+priv fn example_calendar(mut b: Buffer, today: std.time.Date) {
+    let a = body(mut b,"Calendar Widget")
+    let cols = split(a,.Horizontal,[.Percentage(50),.Percentage(50)],1)
+    let store = CalendarEventStore {}
+    store.add(today,Style { fg: .Red, add: BOLD })
+    let left = Block { borders: 0, padding: Padding { top: 2 } }.inner(cols[0])
+    Monthly { date: today, events: store.clone(), month_header: .Some(mods(BOLD)),
+        weekdays: .Some(mods(ITALIC)) }.render(left,mut b)
+    let date = std.time.date(2007,6,29) ?? today
+    store.add(date,Style { fg: .Blue, add: ITALIC })
+    Monthly { date, events: store, month_header: .Some(mods(BOLD)), surrounding: .Some(mods(DIM)),
+        weekdays: .Some(Style { fg: .Green, add: BOLD }), style: Style { add: BOLD, bg: .Rgb(50,50,50) }
+    }.render(cols[1],mut b)
+}
+test "leap month begins on Thursday and includes day 29" {
+    let m = Monthly { date: std.time.date(2024,2,1)? }
+    assert m.height() == 5
+    let a = rect(0,0,21,5)
+    let b = Buffer.new(a)
+    m.render(a,mut b)
+    assert b.plain().starts_with("              1  2  3")
+    assert b.plain().contains("28 29")
+}

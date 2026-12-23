@@ -1,0 +1,121 @@
+namespace batatui
+
+/// Widgets borrow their input. The mutable buffer is the only output.
+pub trait Widget {
+    fn draw(w: Self, area: Rect, mut b: Buffer)
+}
+pub trait StatefulWidget<S> {
+    fn draw_stateful(w: Self, area: Rect, mut b: Buffer, mut state: S)
+}
+pub fn Frame.render_widget<W: Widget>(mut frame: Frame, widget: W, area: Rect) {
+    widget.draw(area,mut frame.buffer)
+}
+pub fn Frame.render_stateful_widget<S, W: StatefulWidget<S>>(mut frame: Frame, widget: W, area: Rect, mut state: S) {
+    widget.draw_stateful(area,mut frame.buffer,mut state)
+}
+@derive(Copy)
+pub struct Clear {}
+impl Widget for Clear {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { b.clear(area) }
+}
+impl Widget for str {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { let _ = b.write(area,w,Style {}) }
+}
+impl Widget for Span {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { let _ = b.write(area,w.content,w.style) }
+}
+impl Widget for Text {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { Paragraph { content: w.clone() }.render(area,mut b) }
+}
+impl StatefulWidget<Selection> for List {
+    fn draw_stateful(w: Self, area: Rect, mut b: Buffer, mut state: Selection) {
+        w.render(area,mut b,mut state)
+    }
+}
+test "frame accepts borrowed widgets and external state" {
+    let a = rect(0,0,5,1)
+    let f = Terminal {}.frame(a)
+    f.render_widget("abc",a)
+    f.render_widget(Clear {},a)
+    let s = Selection {}
+    f.render_stateful_widget(List { items: [text("Yes")] },a,mut s)
+    assert f.buffer.plain() == "Yes  \n"
+}
+impl Widget for Line {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Block {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Paragraph {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Fill {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Shadow {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Gauge {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for LineGauge {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Sparkline {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Tabs {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Monthly {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for Chart {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for BarChart {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for BatatuiLogo {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl Widget for BatatuiMascot {
+    fn draw(w: Self, area: Rect, mut b: Buffer) { w.render(area,mut b) }
+}
+impl StatefulWidget<Selection> for Table {
+    fn draw_stateful(w: Self, area: Rect, mut b: Buffer, mut state: Selection) {
+        w.render(area,mut b,mut state)
+    }
+}
+impl StatefulWidget<ScrollbarState> for Scrollbar {
+    fn draw_stateful(w: Self, area: Rect, mut b: Buffer, mut state: ScrollbarState) {
+        w.render(area,mut b,state)
+    }
+}
+impl Widget for List {
+    fn draw(w: Self, area: Rect, mut b: Buffer) {
+        let state = Selection {}
+        w.render(area,mut b,mut state)
+    }
+}
+impl Widget for Table {
+    fn draw(w: Self, area: Rect, mut b: Buffer) {
+        let state = Selection {}
+        w.render(area,mut b,mut state)
+    }
+}
+/// Decorate an arbitrary widget without changing its layout or implementation.
+pub struct Bordered<W> { pub block: Block, pub content: W }
+impl<W: Widget> Widget for Bordered<W> {
+    fn draw(w: Self, area: Rect, mut b: Buffer) {
+        w.block.render(area,mut b)
+        w.content.draw(w.block.inner(area),mut b)
+    }
+}
+test "a custom composition is a widget" {
+    let a = rect(0,0,6,3)
+    let f = Terminal {}.frame(a)
+    f.render_widget(Bordered { block: Block { title: "Hi" }, content: plain("rust") },a)
+    assert f.buffer.plain() == "┌Hi──┐\n│rust│\n└────┘\n"
+}

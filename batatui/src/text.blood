@@ -1,0 +1,174 @@
+namespace batatui
+
+pub struct Span { pub content: str, pub style: Style = Style {} }
+pub struct Line {
+    pub spans: Vec<Span> = []
+    pub style: Style = Style {}
+    pub alignment: Option<Alignment> = .None
+}
+pub struct Text {
+    pub lines: Vec<Line> = []
+    pub style: Style = Style {}
+    pub alignment: Option<Alignment> = .None
+}
+pub fn Text.width(t: Text) -> u64 {
+    let longest: u64 = 0
+    for l in t.lines { longest = max(longest,l.width()) }
+    longest
+}
+pub fn Text.height(t: Text) -> u64 { t.lines.len() }
+pub fn span(s: str, style: Style) -> Span { Span { content: s.clone(), style } }
+pub fn plain(s: str) -> Span { span(s,Style {}) }
+pub fn line(s: str) -> Line { Line { spans: [plain(s)] } }
+pub fn rich(move spans: Vec<Span>) -> Line { Line { spans } }
+pub fn text(s: str) -> Text {
+    let t = Text {}
+    for part in s.split("\n") { t.lines.push(line(part)) }
+    t
+}
+pub fn Line.width(l: Line) -> u64 {
+    let w: u64 = 0
+    for s in l.spans { w += batatui.width(s.content) }
+    w
+}
+pub fn repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+pub fn masked(s: str, mask: str) -> str { repeat(mask,std.text.grapheme_count(s)) }
+priv fn align_offset(align: Alignment, extra: u64) -> u64 {
+    match align { .Left => 0, .Center => extra/2, .Right => extra }
+}
+priv struct Glyph { symbol: str, cols: u64, style: Style, space: bool }
+priv fn glyphs(l: Line) -> Vec<Glyph> {
+    let out: Vec<Glyph> = []
+    for s in l.spans {
+        let i: u64 = 0
+        while i < s.content.len() {
+            let (end,w) = next_cluster(s.content,i)
+            let g = s.content[i..end].clone()
+            if w > 0 {
+                let space = g == " " || g == "　" || g == " "
+                out.push(Glyph { symbol: g, cols: w, style: l.style.patch(s.style), space })
+            }
+            i = end
+        }
+    }
+    out
+}
+priv fn draw_run(mut b: Buffer, r: Rect, gs: Vec<Glyph>, start: u64, end: u64, align: Alignment, scroll: u64, crop: bool) {
+    if r.empty() { return }
+    let w: u64 = 0
+    for i in start..end { w += gs[i].cols }
+    let skip = scroll
+    if crop { skip += align_offset(align,sub(w,r.w)) }
+    let x = r.x+align_offset(align,sub(r.w,w))
+    if !crop && align == .Center { x = r.x+sub(r.w/2,w/2) }
+    for i in start..end {
+        let g = gs[i]
+        if skip > 0 { skip = sub(skip,g.cols); continue }
+        if x+g.cols > r.right() { break }
+        let _ = b.write(rect(x,r.y,g.cols,1),g.symbol,g.style)
+        x += g.cols
+    }
+}
+pub fn Line.render(l: Line, area: Rect, mut b: Buffer) {
+    b.paint(area.row(0),l.style)
+    let gs = glyphs(l)
+    draw_run(mut b,area.intersection(b.area),gs,0,gs.len(),l.alignment ?? .Left,0,true)
+}
+pub fn Buffer.label(mut b: Buffer, area: Rect, s: str, align: Alignment, st: Style) {
+    let l = Line { spans: [span(s,st)], alignment: .Some(align) }
+    l.render(area,mut b)
+}
+pub struct Paragraph {
+    pub content: Text
+    pub style: Style = Style {}
+    pub alignment: Alignment = .Left
+    pub wrap: bool = false
+    pub trim: bool = false
+    pub scroll_x: u64 = 0
+    pub scroll_y: u64 = 0
+}
+priv fn wrap_end(gs: Vec<Glyph>, start: u64, w: u64) -> u64 {
+    let used: u64 = 0
+    let boundary = start
+    for i in start..gs.len() {
+        if gs[i].space && i > start && !gs[i-1].space { boundary = i }
+        if used+gs[i].cols > w {
+            if boundary > start { return boundary }
+            return max(start+1,i)
+        }
+        used += gs[i].cols
+    }
+    gs.len()
+}
+priv fn Paragraph.run_bounds(p: Paragraph, gs: Vec<Glyph>, offset: u64, w: u64) -> (u64,u64,u64) {
+    if !p.wrap { return (offset,gs.len(),gs.len()) }
+    let start = offset
+    if p.trim {
+        while start < gs.len() && gs[start].space { start += 1 }
+    }
+    let end = wrap_end(gs,start,w)
+    let next = if end < gs.len() && gs[end].space { end+1 } else { end }
+    (start,end,next)
+}
+pub fn Paragraph.line_count(p: Paragraph, w: u64) -> u64 {
+    if w == 0 { return 0 }
+    if !p.wrap { return p.content.height() }
+    let count: u64 = 0
+    for l in p.content.lines {
+        let gs = glyphs(l)
+        let offset: u64 = 0
+        loop {
+            let (_,_,next) = p.run_bounds(gs,offset,w)
+            count += 1
+            if next >= gs.len() { break }
+            offset = next
+        }
+    }
+    count
+}
+pub fn Paragraph.line_width(p: Paragraph) -> u64 { p.content.width() }
+pub fn Paragraph.render(p: Paragraph, area: Rect, mut b: Buffer) {
+    let r = b.area.intersection(area)
+    if r.empty() { return }
+    b.paint(r,p.style.patch(p.content.style))
+    let row: u64 = 0
+    for l in p.content.lines {
+        let gs = glyphs(l)
+        let cursor: u64 = 0
+        let align = l.alignment ?? (p.content.alignment ?? p.alignment)
+        loop {
+            let (start,end,next) = p.run_bounds(gs,cursor,r.w)
+            if row >= p.scroll_y {
+                let offset = if !p.wrap && align == .Left { p.scroll_x } else { 0 }
+                draw_run(mut b,r.row(row-p.scroll_y),gs,start,end,align,offset,false)
+            }
+            row += 1
+            if row >= p.scroll_y+r.h { return }
+            if next >= gs.len() { break }
+            cursor = next
+        }
+    }
+}
+test "styled wrapping and scrolling across span boundaries" {
+    let r = rect(0,0,6,2)
+    let b = Buffer.new(r)
+    let l = rich([plain("hey "),span("there",mods(BOLD))])
+    Paragraph { content: Text { lines: [l] }, wrap: true, trim: true }.render(r,mut b)
+    assert b.cells[6].symbol == "t"
+    assert b.cells[10].style.add == BOLD
+    assert masked("a👋","*") == "**"
+}
+test "paragraph measures wrapped rows before applying scroll" {
+    let p = Paragraph { content: text("abc xyz\n猫\n\n1234567"), wrap: true, scroll_y: 1 }
+    assert p.line_width() == 7
+    assert p.line_count(0) == 0
+    assert p.line_count(3) == 7
+    let a = rect(0,0,3,6)
+    let b = Buffer.new(a)
+    p.render(a,mut b)
+    assert b.plain() == "xyz\n猫 \n   \n123\n456\n7  \n"
+}

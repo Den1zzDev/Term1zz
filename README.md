@@ -1,29 +1,35 @@
-# Term1zz (Reborn)
+# Term1zz v0.3.0
 
-Terminal environment manager and dotfile orchestrator for Linux and macOS.
+Terminal environment manager and dotfile orchestrator for Linux and macOS — rewritten in [Blood](https://github.com/anomalyco/blood) with [orhun/batatui](https://github.com/orhun/batatui).
 
-Term1zz detects your operating system, package manager, and privilege escalation tools to install modern command-line utilities, apply unified theme presets, and link dotfiles.
+Term1zz detects your operating system, package manager, and privilege escalation tools to install modern command-line utilities, apply unified theme presets, and safely symlink dotfiles with timestamped backups.
+
+- **758 KB+ compact native binary** (down from 5.1 MB in Go — zero GC, compile-time ownership)
+- **Rice-safe by default**: existing dotfiles are **kept untouched** (`KEEP`) unless you explicitly pass `--overwrite` or press `o`, which creates timestamped backups plus a `manifest.tsv` restore map
+- **Zero heap hashmaps** for package lookup (flat `PackageMap` struct, O(1) direct match)
+- **49 curated tools and 4 themes** (`catppuccin`, `everforest`, `tokyonight`, `blood`)
+- **Headless `--plain` and `--ansi` frame rendering** for scripting and CI checks
 
 ---
 
 ## Quickstart
 
-### One-line installer
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Den1zzDev/Term1zz/main/scripts/install.sh | sh
 ```
 
-The installer downloads a pre-compiled binary when available. If no binary matches your system, it compiles from source automatically.
-
 ### Build from source
 
-```sh
-# Build binary
-go build -o term1zz ./cmd/term1zz
+Requires **Blood 0.0.19+** and **Clang 16+**.
 
-# Run unit tests
-go test -v ./...
+```sh
+# Check, test, and lint
+blood check app
+blood test app/src/term1zz_tests.blood
+blood lint app
+
+# Build native binary
+blood build term1zz.main -o ./term1zz
 
 # Preview planned actions without modifying system state
 ./term1zz --dry-run
@@ -31,9 +37,21 @@ go test -v ./...
 # Run interactive TUI
 ./term1zz
 
+# Run with the Blood crimson palette
+./term1zz --blood
+
 # Run batch mode with a specific theme preset
-./term1zz --batch --theme everforest
+./term1zz --batch --theme everforest --dry-run
 ```
+
+### Headless preview
+
+```sh
+./term1zz --plain 100 26 0 0 0
+./term1zz --ansi 100 26 5 3 0 --blood
+```
+
+Positional arguments after `--plain` / `--ansi` are `WIDTH HEIGHT [CATEGORY_INDEX [CURSOR [STATE]]]` where `STATE` is `0` (selecting), `1` (reviewing), or `2` (finished).
 
 ---
 
@@ -46,81 +64,43 @@ go test -v ./...
 | `m` | Cycle install mode (`[all]` tool + config, `[pkg]` package only, `[cfg]` config only) |
 | `a` | Toggle all items in category (selects highlighted theme in `[6] Theming`) |
 | `1` - `7` | Jump directly to category |
-| `Tab` / `Shift+Tab` | Cycle through categories |
+| `Tab` / `Shift+Tab` / `h` / `l` | Cycle through categories |
 | `d` | Toggle dry-run mode |
+| `o` | Toggle rice-safe (`KEEP`) vs backup-and-replace (`BACKUP`) |
 | `Enter` | Review installation plan |
-| `y` (in review) | Confirm and execute plan |
+| `y` / `Enter` (in review) | Confirm and execute plan |
+| `b` / `Esc` (in review) | Back to selection |
 | `q` / `Ctrl+C` | Quit |
 
 ---
 
-## Suite theming
+## CLI options
 
-When you select a theme preset in `[6] Theming` or pass `--theme <name>`, Term1zz configures the entire terminal suite specifically for that palette:
-
-| Preset | Target tools tailored |
+| Flag | Description |
 | --- | --- |
-| **Catppuccin** (`catppuccin`) | Ghostty (`Catppuccin Mocha`), Fish theme, Starship palette, Zellij layout, Micro (`catppuccin-mocha`), Bat (`Catppuccin Mocha`), Fastfetch |
-| **Everforest** (`everforest`) | Ghostty (`Everforest Dark Hard`), Fish theme, Starship palette, Zellij layout, Micro (`solarized-dark`), Bat (`gruvbox-dark`), Fastfetch |
-| **Tokyo Night** (`tokyonight`) | Ghostty (`TokyoNight`), Fish theme, Starship palette, Zellij layout, Micro (`tokyonight`), Bat (`TwoDark`), Fastfetch |
-
----
-
-## Included tools
-
-### Shells and prompts
-- **Fish.** Interactive shell with autosuggestions and syntax highlighting.
-- **Starship.** Cross-shell prompt styled with active theme palette.
-- **Fisher plugins.** Automated bootstrap of Fisher with `fzf.fish` and `autopair`.
-- **Zsh.** Configured shell with Starship, modern history deduplication, and completion caching.
-- **Nushell.** Shell oriented around structured data tables with Starship prompt.
-
-### Multiplexers
-- **Zellij.** Terminal workspace with tabs, panes, and floating layouts.
-- **tmux.** Terminal multiplexer with session persistence.
-
-### Command-line utilities
-- **eza.** Modern `ls` with colors, git status, and tree view.
-- **bat.** Syntax-highlighted file viewer with automatic paging and git integration.
-- **fd.** Fast, user-friendly alternative to `find`.
-- **ripgrep.** Recursive regex text search respecting `.gitignore`.
-- **zoxide.** Smarter `cd` tracking frequently visited paths.
-- **fzf.** General-purpose fuzzy finder.
-- **dust.** Graphical disk usage visualizer.
-- **btop.** Terminal system resource monitor.
-- **yazi.** Terminal file manager with async I/O and image previews.
-
-### Editors and git
-- **Micro.** Terminal editor with intuitive keybindings and mouse support.
-- **GitUI.** Fast git terminal interface written in Rust.
-- **lazygit.** Terminal UI for git commands with visual branch management.
-
-### Terminal emulators and fonts
-- **Ghostty.** GPU-accelerated terminal emulator with native tabs and font features.
-- **JetBrainsMono Nerd Font.** Automated installer for developer fonts and powerline glyphs with native package mapping and direct archive fallback.
-
-### Theming
-- **Catppuccin.** Soothing pastel theme preset tailored across all terminal tools.
-- **Everforest.** Natural warm green theme preset tailored across all terminal tools.
-- **Tokyo Night.** Clean dark neon theme preset tailored across all terminal tools.
-
-### Productivity and search
-- **fastfetch.** Maintained system information display styled with active theme accents.
-- **navi.** Interactive cheatsheet browser using fzf.
-- **atuin.** Searchable SQLite shell history sync.
-- **xh.** User-friendly HTTP client with concise syntax and colors.
+| `-d`, `--dry-run` | Preview actions without installing packages or modifying dotfiles |
+| `-b`, `--batch` | Run in batch mode without interactive TUI |
+| `-s`, `--dotfiles-dir DIR` | Path to the `dotfiles/` directory (alias: `--stow-dir`) |
+| `-t`, `--theme NAME` | Suite theme: `catppuccin`, `everforest`, `tokyonight`, or `blood` |
+| `--overwrite` | Backup existing dotfiles (with `manifest.tsv`) and replace them; default keeps existing files untouched |
+| `--status` | Show managed dotfile link status (`LINKED` / `MISSING` / `MODIFIED`) from `state.tsv` |
+| `--unlink` | Remove only unmodified Term1zz symlinks recorded in `state.tsv` |
+| `--restore DIR` | Restore backed-up dotfiles from `<DIR>/manifest.tsv` |
+| `--blood` | Use the Blood crimson TUI palette |
+| `--plain [W H ...]` | Render a headless plain-text frame |
+| `--ansi [W H ...]` | Render a headless ANSI-colored frame |
+| `-v`, `--version` | Display Term1zz version |
+| `-h`, `--help` | Display help message |
 
 ---
 
 ## Supported platforms and package managers
 
-Term1zz supports both Linux and macOS with automatic detection of packages and non-destructive privilege escalation:
-
-| Platform / Distro | Package Manager | Escalation |
+| Platform / Distro | Package Manager | Elevation |
 | --- | --- | --- |
 | **macOS** | Homebrew (`brew`) | None (Homebrew standard) |
 | **AerynOS** | `moss` | `run0` / `sudo` |
-| **Arch Linux** | `pacman` | `sudo` / `run0` / `doas` |
+| **Arch Linux / CachyOS** | `pacman` | `sudo` / `run0` / `doas` |
 | **Fedora** | `dnf` | `sudo` / `run0` / `doas` |
 | **Ubuntu / Debian** | `apt-get` | `sudo` / `run0` / `doas` |
 | **Alpine Linux** | `apk` | `sudo` / `doas` |
@@ -129,33 +109,23 @@ Term1zz supports both Linux and macOS with automatic detection of packages and n
 
 ---
 
-## Dotfiles
+## Project layout
 
-Configurations live in `stow/` and mirror the user home directory:
-
+```text
+workspace.blood              Blood workspace (app + batatui)
+app/
+├── package.blood            term1zz package manifest (v0.3.0)
+└── src/
+    ├── main.blood           CLI parser, batch mode, headless frames, TUI launcher
+    ├── distro.blood         OS/arch/distro/PM/escalator detection & command builder
+    ├── registry.blood       7 categories, 28 tools, flat PackageMap lookup
+    ├── configs.blood        Dotfile planner, recursive backup, atomic symlink apply
+    ├── runner.blood         Single-pass plan builder, theme precedence, execution
+    ├── tui.blood            Batatui TUI with live theme switching and Blood palette
+    └── term1zz_tests.blood  Unit & filesystem tests
+batatui/                     Local copy of orhun/batatui
+dotfiles/                    Curated dotfiles & 4 theme presets (Blood-native engine, zero GNU stow)
 ```
-stow/
-├── fastfetch/         → ~/.config/fastfetch/config.jsonc
-├── fish/              → ~/.config/fish/{config.fish, conf.d/, functions/, completions/}
-├── ghostty/           → ~/.config/ghostty/config
-├── micro/             → ~/.config/micro/settings.json
-├── navi/              → ~/.config/navi/den1zz.cheat
-├── nushell/           → ~/.config/nushell/{config.nu, env.nu}
-├── starship/          → ~/.config/starship.toml
-├── theme-catppuccin/  → ~/.config/{ghostty,starship.toml,zellij,micro,bat,fastfetch,fish}
-├── theme-everforest/  → ~/.config/{ghostty,starship.toml,zellij,micro,bat,fastfetch,fish}
-├── theme-tokyonight/  → ~/.config/{ghostty,starship.toml,zellij,micro,bat,fastfetch,fish}
-├── zellij/            → ~/.config/zellij/config.kdl
-└── zsh/               → ~/.zshrc
-```
-
-Term1zz creates symlinks from `$HOME` to these files. If a file already exists at the destination, Term1zz moves it to a timestamped directory in `~/.local/state/term1zz/backups/`.
-
----
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development workflows, package mapping guidelines, and container test commands.
 
 ---
 

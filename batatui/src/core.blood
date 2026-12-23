@@ -1,0 +1,211 @@
+namespace batatui
+
+pub fn sub(x: u64, y: u64) -> u64 { if x > y { x - y } else { 0 } }
+pub fn min(x: u64, y: u64) -> u64 { if x < y { x } else { y } }
+pub fn max(x: u64, y: u64) -> u64 { if x > y { x } else { y } }
+
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: u64 = 0
+    pub y: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+}
+
+pub fn rect(x: u64, y: u64, w: u64, h: u64) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.right(r: Rect) -> u64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> u64 { r.y + r.h }
+pub fn Rect.empty(r: Rect) -> bool { r.w == 0 || r.h == 0 }
+pub fn Rect.contains(r: Rect, x: u64, y: u64) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+pub fn Rect.intersection(a: Rect, b: Rect) -> Rect {
+    let x = max(a.x,b.x)
+    let y = max(a.y,b.y)
+    rect(x,y,sub(min(a.right(),b.right()),x),sub(min(a.bottom(),b.bottom()),y))
+}
+pub fn Rect.union(a: Rect, b: Rect) -> Rect {
+    let x = min(a.x,b.x)
+    let y = min(a.y,b.y)
+    rect(x,y,max(a.right(),b.right())-x,max(a.bottom(),b.bottom())-y)
+}
+pub fn Rect.inner(r: Rect, dx: u64, dy: u64) -> Rect {
+    if dx > r.w/2 || dy > r.h/2 { return Rect {} }
+    rect(r.x+dx,r.y+dy,r.w-2*dx,r.h-2*dy)
+}
+priv fn shifted(value: u64, amount: i64) -> u64 {
+    if amount < 0 { return sub(value,(-(amount+1)).to_u64()+1) }
+    value+min(amount.to_u64(),std.u64.MAX-value)
+}
+pub fn Rect.area(r: Rect) -> u64 { r.w*r.h }
+pub fn Rect.outer(r: Rect, dx: u64, dy: u64) -> Rect {
+    let x = sub(r.x,dx)
+    let y = sub(r.y,dy)
+    rect(x,y,r.right()-x+dx,r.bottom()-y+dy)
+}
+pub fn Rect.offset(r: Rect, dx: i64, dy: i64) -> Rect {
+    rect(min(shifted(r.x,dx),std.u64.MAX-r.w),min(shifted(r.y,dy),std.u64.MAX-r.h),r.w,r.h)
+}
+pub fn Rect.resize(r: Rect, w: u64, h: u64) -> Rect {
+    rect(r.x,r.y,min(w,std.u64.MAX-r.x),min(h,std.u64.MAX-r.y))
+}
+pub fn Rect.intersects(r: Rect, other: Rect) -> bool { !r.intersection(other).empty() }
+pub fn Rect.clamp(r: Rect, bounds: Rect) -> Rect {
+    let w = min(r.w,bounds.w)
+    let h = min(r.h,bounds.h)
+    rect(min(max(bounds.x,r.x),bounds.right()-w),min(max(bounds.y,r.y),bounds.bottom()-h),w,h)
+}
+pub fn Rect.column(r: Rect, i: u64) -> Rect {
+    rect(r.x+min(i,r.w),r.y,min(1,sub(r.w,i)),r.h)
+}
+pub fn Rect.row(r: Rect, i: u64) -> Rect {
+    rect(r.x,r.y+min(i,r.h),r.w,min(1,sub(r.h,i)))
+}
+pub fn Rect.centered(r: Rect, w: u64, h: u64) -> Rect {
+    rect(r.x+(sub(r.w,w)+1)/2,r.y+(sub(r.h,h)+1)/2,min(w,r.w),min(h,r.h))
+}
+
+@derive(Copy, Eq)
+pub enum Color {
+    Inherit, Reset, Black, Red, Green, Yellow, Blue, Magenta, Cyan, Gray,
+    DarkGray, LightRed, LightGreen, LightYellow, LightBlue, LightMagenta,
+    LightCyan, White, Indexed(u8), Rgb(u8,u8,u8)
+}
+pub const BOLD: u64 = 1
+pub const DIM: u64 = 2
+pub const ITALIC: u64 = 4
+pub const UNDERLINED: u64 = 8
+pub const SLOW_BLINK: u64 = 16
+pub const RAPID_BLINK: u64 = 32
+pub const REVERSED: u64 = 64
+pub const HIDDEN: u64 = 128
+pub const CROSSED_OUT: u64 = 256
+
+@derive(Copy, Eq)
+pub struct Style {
+    pub fg: Color = .Inherit
+    pub bg: Color = .Inherit
+    pub underline: Color = .Inherit
+    pub add: u64 = 0
+    pub remove: u64 = 0
+}
+pub fn fg(c: Color) -> Style { Style { fg: c } }
+pub fn mods(bits: u64) -> Style { Style { add: bits } }
+pub fn Style.patch(a: Style, b: Style) -> Style {
+    Style {
+        fg: if b.fg == .Inherit { a.fg } else { b.fg }
+        bg: if b.bg == .Inherit { a.bg } else { b.bg }
+        underline: if b.underline == .Inherit { a.underline } else { b.underline }
+        add: (a.add | b.add) & (511 ^ b.remove)
+        remove: (a.remove & (511 ^ b.add)) | b.remove
+    }
+}
+
+priv fn next_cluster(s: str, i: u64) -> (u64,u64) {
+    let end = std.text.next_grapheme(s,i)
+    (end,std.text.grapheme_width(s[i..end]))
+}
+pub fn width(s: str) -> u64 {
+    let i: u64 = 0
+    let w: u64 = 0
+    while i < s.len() {
+        let (end,cols) = next_cluster(s,i)
+        w += cols
+        i = end
+    }
+    w
+}
+
+@derive(Eq)
+pub struct Cell {
+    pub symbol: str = " "
+    pub link: str = ""
+    pub style: Style = Style {}
+    pub skip: bool = false
+    pub hidden: bool = false
+    pub occupied: bool = false
+}
+pub struct Buffer {
+    pub area: Rect
+    pub cells: Vec<Cell>
+}
+pub fn Buffer.new(area: Rect) -> Buffer {
+    let cells: Vec<Cell> = Vec.with_capacity(area.area())
+    for _ in 0..area.area() { cells.push(Cell {}) }
+    Buffer { area, cells }
+}
+pub fn Buffer.index(b: Buffer, x: u64, y: u64) -> u64 {
+    (y-b.area.y)*b.area.w + x-b.area.x
+}
+pub fn Buffer.set(mut b: Buffer, x: u64, y: u64, symbol: str, style: Style) {
+    if !b.area.contains(x,y) { return }
+    let i = b.index(x,y)
+    let st = b.cells[i].style.patch(style)
+    b.cells[i] = Cell { symbol: symbol.clone(), style: st, occupied: true }
+}
+pub fn Buffer.paint(mut b: Buffer, area: Rect, style: Style) {
+    let r = b.area.intersection(area)
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            let i = b.index(x,y)
+            b.cells[i].style = b.cells[i].style.patch(style)
+        }
+    }
+}
+pub fn Buffer.clear(mut b: Buffer, area: Rect) {
+    let r = b.area.intersection(area)
+    for y in r.y..r.bottom() {
+        for x in r.x..r.right() {
+            let i = b.index(x,y)
+            b.cells[i] = Cell {}
+        }
+    }
+}
+pub fn Buffer.write(mut b: Buffer, area: Rect, s: str, style: Style) -> u64 {
+    if area.empty() { return 0 }
+    let x = area.x
+    let i: u64 = 0
+    while i < s.len() && x < area.right() {
+        let (end,w) = next_cluster(s,i)
+        if x+w > area.right() { break }
+        if w > 0 && b.area.contains(x,area.y) && x+w <= b.area.right() {
+            b.set(x,area.y,s[i..end].clone(),style)
+            for k in 1..w {
+                let j = b.index(x+k,area.y)
+                b.cells[j] = Cell { hidden: true }
+            }
+        }
+        x += w
+        i = end
+    }
+    x-area.x
+}
+pub fn Buffer.diff(prev: Buffer, curr: Buffer) -> Vec<u64> {
+    let changed: Vec<u64> = []
+    for i in 0..curr.cells.len() {
+        if !curr.cells[i].skip && !curr.cells[i].hidden && (prev.area != curr.area || prev.cells[i] != curr.cells[i]) {
+            changed.push(i)
+        }
+    }
+    changed
+}
+test "wide grapheme clusters, combining marks, clipping and diffs" {
+    let r = rect(2,3,6,1)
+    let b = Buffer.new(r)
+    let old = b.clone()
+    assert width("❤️é👩‍💻") == 5
+    assert b.write(r,"❤️é👩‍💻猫",fg(.Blue)) == 5
+    assert b.cells[2].symbol == "é"
+    assert old.diff(b).len() == 3
+    b.clear(r)
+    assert old.diff(b).is_empty()
+}
+test "geometry translates, clips oversized margins and clamps without shrinking unnecessarily" {
+    let a = rect(2,3,6,4)
+    assert a.inner(4,1) == Rect {}
+    assert a.inner(1,1).outer(1,1) == a
+    assert a.offset(-5,1) == rect(0,4,6,4)
+    assert rect(10,10,3,2).clamp(a) == rect(5,5,3,2)
+    assert a.column(3).intersection(a.row(1)) == rect(5,4,1,1)
+    assert Constraint.Fill(2).apply(10) == 2
+}

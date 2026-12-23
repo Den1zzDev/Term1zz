@@ -7,39 +7,21 @@ on:
     branches: [ main ]
 
 jobs:
-  build:
+  verify:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        goos: [ linux, darwin ]
-        goarch: [ amd64, arm64 ]
-
     steps:
-      - name: Checkout code
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.23'
-          check-latest: true
-
-      - name: Verify dependencies
+      - name: Install Blood
         run: |
-          go mod verify
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Run vet
+      - name: Check, lint, test, and build
         run: |
-          go vet ./...
-
-      - name: Run tests
-        run: |
-          go test -v ./...
-
-      - name: Build binary
-        env:
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: 0
-        run: |
-          go build -v -o /dev/null ./cmd/term1zz
+          blood check app
+          blood lint app
+          blood test app/src/term1zz_tests.blood
+          blood build term1zz.main -o ./term1zz
+          ./term1zz --batch --dry-run

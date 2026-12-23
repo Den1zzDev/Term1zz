@@ -1,0 +1,103 @@
+namespace batatui
+
+priv fn example_list(mut app: App, mut b: Buffer) {
+    if b.area.h > 2 { heading_at(mut b,"List Widget"," (Press 'q' to quit and arrow keys to navigate)") }
+    let a = split(b.area,.Vertical,[.Length(1),.Fill(1),.Fill(1)],1)
+    let state = Selection { selected: .Some(app.n%4), offset: app.offset }
+    List { items: [text("Item 1"),text("Item 2"),text("Item 3"),text("Item 4")],
+        style: fg(.White), highlight: mods(REVERSED), symbol: plain("> ") }.render(a[1],mut b,mut state)
+    app.offset = state.offset
+    let bottom = Selection { selected: .Some(0) }
+    List {
+        items: [
+            text("[Remy]: I'm building one now.\nIt even supports multiline text!"),
+            text("[Gusteau]: With enough passion, yes."),
+            text("[Remy]: But can anyone build a TUI in Rust?"),
+            text("[Gusteau]: Anyone can cook!")
+        ]
+        style: fg(.White), highlight: Style { fg: .Yellow, add: ITALIC }, symbol: span("> ",fg(.Red))
+        scroll_padding: 1, bottom_to_top: true, repeat_symbol: true
+    }.render(a[2],mut b,mut bottom)
+}
+priv fn example_table(mut app: App, mut b: Buffer) {
+    heading(mut b,"Table Widget"," (Press 'q' to quit and arrow keys to navigate)")
+    let a = rect(0,2,b.area.w,sub(b.area.h,2))
+    let head = row(["Ingredient","Quantity","Macros"])
+    head.style = mods(BOLD)
+    head.bottom = 1
+    let foot = row(["Ratatouille Recipe","","135 kcal, 31g carbs, 6.4g protein"])
+    foot.style = mods(ITALIC)
+    let state = Selection { selected: .Some(app.n%5), column: .Some(app.m%3), offset: app.offset }
+    Table {
+        header: .Some(move head), footer: .Some(move foot)
+        rows: [
+            row(["Eggplant","1 medium","25 kcal, 6g carbs, 1g protein"]),
+            row(["Tomato","2 large","44 kcal, 10g carbs, 2g protein"]),
+            row(["Zucchini","1 medium","33 kcal, 7g carbs, 2g protein"]),
+            row(["Bell Pepper","1 medium","24 kcal, 6g carbs, 1g protein"]),
+            row(["Garlic","2 cloves","9 kcal, 2g carbs, 0.4g protein"])
+        ]
+        widths: [.Percentage(30),.Percentage(20),.Percentage(50)]
+        style: fg(.White), row_highlight: Style { bg: .Black, add: BOLD }
+        column_highlight: fg(.Gray), cell_highlight: Style { fg: .Yellow, add: REVERSED }
+        symbol: plain("🍴 ")
+    }.render(a,mut b,mut state)
+    app.offset = state.offset
+}
+priv fn example_tabs(mut b: Buffer, index: u64) {
+    heading(mut b,"Tabs Widget"," (Press 'q' to quit, arrow keys to navigate tabs)")
+    let a = rect(0,2,b.area.w,sub(b.area.h,2))
+    let message = match index {
+        0 => "Great terminal interfaces start with a single widget."
+        1 => "In the terminal, we don't just render widgets; we create dreams."
+        _ => "Render boldly, style with purpose."
+    }
+    let block = Block {}
+    block.render(a,mut b)
+    let content = text(message)
+    if index == 2 { content.lines[0].spans[0].style = mods(BOLD) }
+    Paragraph { content, alignment: .Center }.render(block.inner(a),mut b)
+    Tabs { titles: [line("Tab1"),line("Tab2"),line("Tab3")], selected: .Some(index), divider: plain("•"),
+        style: fg(.White), highlight: Style { fg: .Magenta, bg: .Black, add: BOLD } }.render(Rect { x: 1, ..a },mut b)
+}
+priv fn example_scrollbar(mut b: Buffer, y: u64, x: u64) {
+    heading(mut b,"Scrollbar Widget"," (Press 'q' to quit, arrow keys to scroll)")
+    let a = rect(0,2,b.area.w,sub(b.area.h,2))
+    let content = Text { lines: [
+        line("This is a paragraph with a vertical and horizontal scrollbar."),
+        line(repeat("Lorem ipsum dolor sit amet, consectetur adipiscing elit.",10)),
+        rich([span("Horizontal: ",mods(BOLD)),span("$x",fg(.Yellow))]),
+        rich([span("Vertical: ",mods(BOLD)),span("$y",fg(.Yellow))])
+    ] }
+    Paragraph { content, scroll_x: x, scroll_y: y }.render(a,mut b)
+    Scrollbar {}.render(a.inner(0,1),mut b,ScrollbarState { length: 100, position: y })
+    Scrollbar { orientation: .HorizontalBottom, begin: span("<",fg(.Green)), end: span(">",fg(.Red)),
+        track: span("-",fg(.Yellow)), thumb: plain("▮") }.render(a.inner(1,0),mut b,ScrollbarState { length: 100, position: x })
+}
+priv fn navigate(mut app: App, key: str) {
+    let tabs = app.name == "tabs"
+    let table = app.name == "table"
+    let scroll = app.name == "scrollbar"
+    if tabs {
+        match key {
+            "h" | "\x1b[D" => app.n = (app.n+2)%3
+            "l" | "\x1b[C" => app.n = (app.n+1)%3
+            _ => {}
+        }
+        return
+    }
+    let state = Selection {}
+    state.select_cell(.Some((app.n,app.m)))
+    match key {
+        "j" | "\x1b[B" => state.next()
+        "k" | "\x1b[A" => state.previous()
+        "h" | "\x1b[D" if table || scroll => state.previous_column()
+        "l" | "\x1b[C" if table || scroll => state.next_column()
+        "g" if table => state.first()
+        "G" if table => state.last()
+        _ => {}
+    }
+    let (y,x) = state.selected_cell() ?? (0,0)
+    app.n = min(if scroll { 99 } else if table { 4 } else { 3 },y)
+    app.m = min(if scroll { 99 } else { 2 },x)
+}

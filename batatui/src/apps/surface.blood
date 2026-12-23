@@ -1,0 +1,152 @@
+namespace batatui
+
+@derive(Copy)
+pub struct Surface3D {
+    pub tilt: f64 = 0.6
+    pub rotation: f64 = 0.3
+    pub zoom: f64 = 1.0
+    pub palette: u64 = 0
+}
+pub fn Program.surface_key(mut p: Program,key: str) {
+    match key {
+        " " => p.paused = !p.paused
+        "\x12" => p.ticks = 0
+        "k" | "\x1b[A" => p.camera.tilt += 0.1
+        "j" | "\x1b[B" => p.camera.tilt -= 0.1
+        "h" | "\x1b[D" => p.camera.rotation += 0.1
+        "l" | "\x1b[C" => p.camera.rotation -= 0.1
+        "z" => p.camera.zoom *= 1.1
+        "x" => p.camera.zoom *= 0.9
+        "p" => p.camera.palette = (p.camera.palette+1)%6
+        _ => {}
+    }
+    p.camera.tilt = std.num.clamp(p.camera.tilt,-1.5707963267948966,1.5707963267948966)
+    p.camera.zoom = std.num.clamp(p.camera.zoom,0.3,3.0)
+}
+pub fn Surface3D.project(s: Surface3D, x: f64, y: f64, z: f64) -> Point {
+    let u = x*s.rotation.cos()-y*s.rotation.sin()
+    let v = x*s.rotation.sin()+y*s.rotation.cos()
+    let depth = v*s.tilt.sin()+z*s.tilt.cos()
+    let scale = 4.0/(4.0+depth)*s.zoom
+    point(u*scale,(v*s.tilt.cos()-z*s.tilt.sin())*scale)
+}
+priv fn surface_values(t: f64,seed: u64) -> Vec<f64> {
+    let data: Vec<f64> = []
+    let low = 80.0
+    let high = 5.0
+    let rng = seed%2147483647
+    for i in 0..20 {
+        let expiry = 0.02+i.to_f64()*0.1
+        let term = 20.0+5.0*(1.0-(-expiry*2.0).exp())
+        let wave = (t*0.5+i.to_f64()*0.1).sin()*20.0
+        let shock = (t*0.3).sin()*1.5
+        for j in 0..25 {
+            let strike = 0.7+j.to_f64()*0.025
+            let log = strike.ln()
+            let skew = -0.3*log*100.0/expiry.sqrt()
+            let smile = 5.0*log*log/expiry.sqrt()
+            let wing = std.num.max(0.0,(strike-1.0).abs()-0.05)*20.0
+            let cluster = (t*2.0+strike*10.0).sin().abs()*1.5
+            rng = rng*48271%2147483647
+            let noise = if seed == 0 { 0.0 } else { (rng.to_f64()/2147483647.0-0.5)*0.5 }
+            let v = std.num.clamp(term+skew+smile+wing+wave+shock+cluster+noise,5.0,80.0)
+            low = std.num.min(low,v)
+            high = std.num.max(high,v)
+            data.push(v)
+        }
+    }
+    for value in mut data { value = (value-low)/(high-low) }
+    data
+}
+pub struct VolatilitySurface { pub levels: Vec<f64> }
+impl StatefulWidget<Surface3D> for VolatilitySurface {
+    fn draw_stateful(w: Self, area: Rect,mut b: Buffer,mut camera: Surface3D) {
+        if area.empty() || w.levels.len() != 500 { return }
+        let c = Canvas.new(area,Bounds { left: -2.0,right: 2.0,bottom: -1.5,top: 1.5 },.Braille)
+        let points: Vec<Point> = []
+        let offset = camera.palette%6*34
+        for i in 0..20 {
+            let color = rgb(SURFACE_COLORS[offset+i])
+            for j in 0..25 {
+                let idx = i*25+j
+                let pos = camera.project((j.to_f64()/24.0-0.5)*3.0,(i.to_f64()/19.0-0.5)*3.0,(w.levels[idx]-0.5)*2.0)
+                if j > 0 { c.segment(points[idx-1],pos,color,.None) }
+                points.push(pos)
+            }
+        }
+        for k in 0..13 {
+            let color = rgb(SURFACE_COLORS[offset+20+k])
+            for i in 1..20 {
+                let idx = i*25+k*2
+                c.segment(points[idx-25],points[idx],color,.None)
+            }
+        }
+        for i in 0..10 {
+            for j in 0..13 {
+                let idx = i*50+j*2
+                if w.levels[idx] > 0.7 { c.dot(points[idx],rgb(SURFACE_COLORS[offset+33])) }
+            }
+        }
+        c.finish(mut b)
+    }
+}
+pub fn Program.surface(mut p: Program,mut f: Frame) {
+    let areas = split(f.buffer.area,.Vertical,[.Length(1),.Min(0),.Length(1)],0)
+    let status = if p.paused { "Paused" } else { "Live" }
+    let palettes = ["plasma","phosphor","fear","calm","inferno","viridis"]
+    let title = "volatility-surface - Status: $status, Palette: ${palettes[p.camera.palette%6]}, FPS: ${p.fps/10}"
+    centered(mut f.buffer,areas[0],title,Style { fg: ink(),bg: coral() })
+    let seed = if p.seed == 0 { 0u64 } else { p.seed+p.ticks }
+    let levels = surface_values(p.ticks.to_f64()*0.05,seed)
+    f.render_stateful_widget(VolatilitySurface { levels },areas[1],mut p.camera)
+    let keys = fg(peach())
+    let footer = rich([span("↑↓←→/hjkl",keys),plain(" Rotate | "),span("zx",keys),plain(" Zoom | "),
+        span("p",keys),plain(" Palette | "),span("space",keys),plain(" Pause | "),span("ctrl-r",keys),plain(" Reset | "),span("q",keys),plain(" Quit")])
+    Paragraph { content: Text { lines: [footer] },alignment: .Center,style: Style { fg: muted(),bg: ink() } }.render(areas[2],mut f.buffer)
+}
+test "surface rotation and zoom are bounded and pause freezes the model" {
+    let p = Program.new("volatility-surface",0,0)
+    for _ in 0..40 { p.surface_key("z"); p.surface_key("k") }
+    assert p.camera.zoom == 3.0 && p.camera.tilt < 1.571
+    p.surface_key(" ")
+    let _ = p.handle(.Tick,rect(0,0,80,24))
+    assert p.ticks == 0
+}
+// The 20 expiry, 13 strike and one peak colors per palette from the tagged app.
+// Generated with the palette-samples mode of tools/app_reference.py.
+priv const SURFACE_COLORS: [u64; 204] = [
+    0x8f10a1,0x9b189c,0xa72195,0xb12b8e,0xbb3586,0xc43f7e,
+    0xcd4976,0xd5546e,0xdc5e66,0xe3695e,0xe97457,0xee7f4f,
+    0xf38a47,0xf79640,0xfaa339,0xfbb032,0xfbbe2c,0xfacc28,
+    0xf8da25,0xf4ea22,0x8f10a1,0xa31e98,0xb52f8c,0xc43f7e,
+    0xd25071,0xde6264,0xe97457,0xf1864a,0xf89b3d,0xfbb032,
+    0xfbc729,0xf7df24,0xf0f921,0xface27,0x0b6913,0x0d7015,
+    0x0e7817,0x0f7f1a,0x11871c,0x128e1e,0x139620,0x159d22,
+    0x16a525,0x17ac27,0x19b429,0x1abb2b,0x1bc32d,0x1dca30,
+    0x1ed232,0x1fd934,0x21e136,0x22e838,0x23f03b,0x25f73d,
+    0x0b6913,0x0e7517,0x10821a,0x128e1e,0x149b22,0x16a725,
+    0x19b429,0x1bc02d,0x1dcd30,0x1fd934,0x22e638,0x24f23b,
+    0x26ff3f,0x22ea39,0xa51700,0xaa1900,0xae1c00,0xb31f00,
+    0xb72100,0xbc2400,0xc02700,0xc52900,0xc92c00,0xce2f00,
+    0xd23100,0xd73400,0xdb3700,0xe03900,0xe43c00,0xe93f00,
+    0xed4100,0xf24400,0xf64700,0xfb4900,0xa51700,0xad1b00,
+    0xb42000,0xbc2400,0xc32900,0xcb2d00,0xd23100,0xda3600,
+    0xe13a00,0xe93f00,0xf04300,0xf84800,0xff4c00,0xf24400,
+    0x4272a5,0x4477aa,0x467bae,0x4880b3,0x4984b7,0x4b89bc,
+    0x4d8dc0,0x4f92c5,0x5196c9,0x529bce,0x549fd2,0x56a4d7,
+    0x58a8db,0x5aade0,0x5bb1e4,0x5db6e9,0x5fbaed,0x61bff2,
+    0x62c3f6,0x64c8fb,0x4272a5,0x457aad,0x4881b4,0x4b89bc,
+    0x4e90c3,0x5198cb,0x549fd2,0x57a7da,0x5aaee1,0x5db6e9,
+    0x60bdf0,0x63c5f8,0x66ccff,0x61bff2,0x6b176c,0x791c6b,
+    0x872268,0x952764,0xa32d5f,0xb13358,0xbe3a51,0xca4348,
+    0xd54d3f,0xdf5835,0xe7642a,0xee7220,0xf48118,0xf79113,
+    0xf9a115,0xf9b11e,0xf9c22f,0xf8d247,0xf8e263,0xfaf183,
+    0x6b176c,0x822069,0x9a2963,0xb13358,0xc6404b,0xd9503b,
+    0xe7642a,0xf27c1b,0xf89613,0xf9b11e,0xf8cd3e,0xf9e76d,
+    0xfcffa4,0xf8d54a,0x39558b,0x365e8c,0x32668d,0x2f6e8e,
+    0x2b758e,0x297d8e,0x26858e,0x248c8d,0x25958a,0x2a9e85,
+    0x36a97d,0x46b472,0x59c065,0x6fca58,0x84d14b,0x98d73f,
+    0xaddb35,0xc1df2e,0xd6e22a,0xeae527,0x39558b,0x33638d,
+    0x2e708e,0x297d8e,0x258a8d,0x269888,0x36a97d,0x53bc6a,
+    0x76cd54,0x98d73f,0xbbde30,0xdce328,0xfee825,0xc4df2d,
+]

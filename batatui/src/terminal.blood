@@ -1,0 +1,130 @@
+namespace batatui
+
+priv fn palette(c: Color) -> u64 {
+    match c {
+        .Black => 0, .Red => 1, .Green => 2, .Yellow => 3,
+        .Blue => 4, .Magenta => 5, .Cyan => 6, .Gray => 7,
+        .DarkGray => 8, .LightRed => 9, .LightGreen => 10, .LightYellow => 11,
+        .LightBlue => 12, .LightMagenta => 13, .LightCyan => 14, .White => 15,
+        _ => 16
+    }
+}
+pub fn Color.name(c: Color) -> str {
+    match c {
+        .Rgb(r,g,b) => "Rgb($r, $g, $b)"
+        .Indexed(i) => "Indexed($i)"
+        _ => {
+            let names: Vec<str> = ["Black","Red","Green","Yellow","Blue","Magenta","Cyan","Gray",
+                "DarkGray","LightRed","LightGreen","LightYellow","LightBlue","LightMagenta","LightCyan","White","Reset"]
+            names[palette(c)].clone()
+        }
+    }
+}
+pub fn Buffer.dump(b: Buffer) -> str {
+    let out = ""
+    for c in b.cells {
+        let s = c.style
+        out.push("${c.symbol}\t${s.fg.name()}\t${s.bg.name()}\t${s.add}\t${s.underline.name()}\n")
+    }
+    out
+}
+pub fn Buffer.plain(b: Buffer) -> str {
+    let out = ""
+    for i in 0..b.cells.len() {
+        if !b.cells[i].hidden { out.push(b.cells[i].symbol) }
+        if (i+1)%b.area.w == 0 { out.push("\n") }
+    }
+    out
+}
+priv fn sgr_color(c: Color, channel: u64) -> str {
+    match c {
+        .Reset | .Inherit => ""
+        .Indexed(i) => ";$channel;5;$i"
+        .Rgb(r,g,b) => ";$channel;2;$r;$g;$b"
+        _ => ";$channel;5;${palette(c)}"
+    }
+}
+pub fn Style.ansi(s: Style) -> str {
+    let out = "\x1b[0"
+    for i in 0..9 {
+        if s.add & (1u64 << i) != 0 { out.push(";${i+1}") }
+    }
+    out.push(sgr_color(s.fg,38))
+    out.push(sgr_color(s.bg,48))
+    out.push(sgr_color(s.underline,58))
+    out.push("m")
+    out
+}
+pub struct Frame {
+    pub buffer: Buffer
+    pub count: u64 = 0
+    pub cursor: Option<(u64,u64)> = .None
+}
+pub struct Terminal {
+    pub viewport: Viewport = .Fullscreen
+    pub previous: Buffer = Buffer { area: Rect {}, cells: [] }
+    pub count: u64 = 0
+}
+pub fn Terminal.frame(t: Terminal, area: Rect) -> Frame {
+    Frame { buffer: Buffer.new(area), count: t.count }
+}
+pub fn Terminal.flush(mut t: Terminal, move f: Frame) -> str {
+    let sink = AnsiBackend {}
+    sink.present(t.previous,f,t.viewport)
+    t.previous = move f.buffer
+    t.count += 1
+    move sink.output
+}
+priv fn cursor_move(mut out: str, viewport: Viewport, a: Rect, x: u64, y: u64) {
+    if viewport is .Inline(_) {
+        out.push("\x1b[u")
+        let down = sub(y,a.y)
+        if down > 0 { out.push("\x1b[${down}B") }
+        out.push("\x1b[${sub(x,a.x)+1}G")
+    } else { out.push("\x1b[${y+1};${x+1}H") }
+}
+priv fn ansi_diff(prev: Buffer, f: Frame, viewport: Viewport) -> str {
+    let a = f.buffer.area
+    let out = "\x1b[?25l"
+    if a != prev.area && viewport == .Fullscreen { out.push("\x1b[0m\x1b[2J") }
+    let changes = prev.diff(f.buffer)
+    let next = a.w*a.h
+    let last = Style {}
+    for i in changes {
+        let c = f.buffer.cells[i]
+        if i != next || i%a.w == 0 {
+            cursor_move(mut out,viewport,a,a.x+i%a.w,a.y+i/a.w)
+        }
+        if c.style != last { out.push(c.style.ansi()); last = c.style }
+        if !c.link.is_empty() && !c.link.contains("\x1b") && !c.link.contains("\x07") {
+            out.push("\x1b]8;;${c.link}\x07${c.symbol}\x1b]8;;\x07")
+        } else { out.push(c.symbol) }
+        next = i+width(c.symbol)
+    }
+    out.push("\x1b[0m")
+    if f.cursor is .Some(pos) {
+        let (x,y) = pos
+        if a.contains(x,y) {
+            cursor_move(mut out,viewport,a,x,y)
+            out.push("\x1b[?25h")
+        }
+    }
+    out
+}
+test "terminal emits a minimal second frame" {
+    let term = Terminal {}
+    let r = rect(0,0,9,1)
+    let f = term.frame(r)
+    let _ = f.buffer.write(r,"👋 hi",fg(.Green))
+    assert term.flush(move f).contains("👋 hi")
+    let next = term.frame(r)
+    let _ = next.buffer.write(r,"👋 ho",fg(.Green))
+    let delta = term.flush(move next)
+    assert delta.contains("o") && !delta.contains("👋")
+}
+test "inline cursor placement is relative to the saved screen position" {
+    let t = Terminal { viewport: .Inline(3) }
+    let f = t.frame(rect(0,0,10,3))
+    f.cursor = .Some((4,2))
+    assert t.flush(move f).ends_with("\x1b[u\x1b[2B\x1b[5G\x1b[?25h")
+}

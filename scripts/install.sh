@@ -1,272 +1,127 @@
 #!/bin/sh
 set -eu
 
-# ─────────────────────────────────────────────────────────────
-# Term1zz (Reborn) — POSIX Installer & Bootstrap
-# https://github.com/Den1zzDev/Term1zz
-# ─────────────────────────────────────────────────────────────
+# Term1zz v0.3.0 — one-line installer (works locally or piped via curl | sh).
+# Installs the binary to ~/.local/bin/term1zz and dotfiles to ~/.local/share/term1zz/dotfiles.
+# Does NOT modify existing files in ~/.config.
 
 REPO="Den1zzDev/Term1zz"
 INSTALL_DIR="${HOME}/.local/share/term1zz"
 BIN_DIR="${HOME}/.local/bin"
 TARGET_BIN="${BIN_DIR}/term1zz"
 
-# Text styling
-BOLD="\033[1m"
-MAUVE="\033[38;2;203;166;247m"
-GREEN="\033[38;2;166;227;161m"
-RED="\033[38;2;243;139;168m"
-PEACH="\033[38;2;250;179;135m"
-BLUE="\033[38;2;137;180;250m"
-DIM="\033[2m"
-RESET="\033[0m"
+NO_RUN=0
+PASS_ARGS=""
+for arg in "$@"; do
+    if [ "${arg}" = "--no-run" ]; then
+        NO_RUN=1
+    else
+        PASS_ARGS="${PASS_ARGS} $(printf '%s' "${arg}")"
+    fi
+done
 
-info() {
-    printf "%b  ▸%b %s\n" "${BLUE}${BOLD}" "${RESET}" "$1"
-}
-
-ok() {
-    printf "%b  ✓%b %s\n" "${GREEN}${BOLD}" "${RESET}" "$1"
-}
-
-warn() {
-    printf "%b  ⚠%b %s\n" "${PEACH}${BOLD}" "${RESET}" "$1"
-}
-
-fail() {
-    printf "%b  ✗%b %s\n" "${RED}${BOLD}" "${RESET}" "$1" >&2
-    exit 1
-}
-
-banner() {
-    printf "\n"
-    printf "%b" "${MAUVE}${BOLD}"
-    printf "  +----------------------------------------+\n"
-    printf "  |           Term1zz (Reborn)             |\n"
-    printf "  |       Modular Terminal Toolbox         |\n"
-    printf "  +----------------------------------------+\n"
-    printf "%b" "${RESET}"
-    printf "%b  https://github.com/%s%b\n\n" "${DIM}" "${REPO}" "${RESET}"
+detect_os() {
+    case "$(uname -s)" in
+        Linux) printf "linux" ;;
+        Darwin) printf "darwin" ;;
+        *) printf "Unsupported OS: %s\n" "$(uname -s)" >&2; exit 1 ;;
+    esac
 }
 
 detect_arch() {
-    raw_arch="$(uname -m)"
-    case "${raw_arch}" in
-        x86_64|amd64)
-            echo "amd64"
-            ;;
-        aarch64|arm64)
-            echo "arm64"
-            ;;
-        armv7l|armv6l)
-            echo "armv7"
-            ;;
-        *)
-            fail "Unsupported architecture: ${raw_arch}"
-            ;;
+    case "$(uname -m)" in
+        x86_64|amd64) printf "amd64" ;;
+        aarch64|arm64) printf "arm64" ;;
+        *) printf "Unsupported arch: %s\n" "$(uname -m)" >&2; exit 1 ;;
     esac
 }
 
-detect_os() {
-    raw_os="$(uname -s)"
-    case "${raw_os}" in
-        Linux)
-            echo "linux"
-            ;;
-        Darwin)
-            echo "darwin"
-            ;;
-        *)
-            fail "Unsupported operating system: ${raw_os}"
-            ;;
-    esac
-}
-
-fetch_url() {
-    url="$1"
-    dest="$2"
+fetch() {
     if command -v curl >/dev/null 2>&1; then
-        curl -fsSL "${url}" -o "${dest}"
+        curl -fsSL "$1" -o "$2"
     elif command -v wget >/dev/null 2>&1; then
-        wget -qO "${dest}" "${url}"
+        wget -qO "$2" "$1"
     else
-        fail "Neither curl nor wget found. Please install one to proceed."
+        printf "Need curl or wget.\n" >&2
+        exit 1
     fi
 }
 
-install_go_toolchain() {
-    info "Go compiler not found. Installing via system package manager..."
+SCRIPT_DIR=""
+ROOT_DIR=""
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+    SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+    ROOT_DIR="$(CDPATH='' cd -- "${SCRIPT_DIR}/.." && pwd)"
+fi
 
-    ESCALATE=""
-    if [ "$(id -u)" -ne 0 ]; then
-        if command -v sudo >/dev/null 2>&1; then
-            ESCALATE="sudo"
-        elif command -v run0 >/dev/null 2>&1; then
-            ESCALATE="run0"
-        elif command -v doas >/dev/null 2>&1; then
-            ESCALATE="doas"
+mkdir -p "${BIN_DIR}" "${INSTALL_DIR}/dotfiles"
+
+TMP_DIR=""
+cleanup() {
+    if [ -n "${TMP_DIR}" ] && [ -d "${TMP_DIR}" ]; then
+        rm -rf "${TMP_DIR}"
+    fi
+}
+trap cleanup EXIT INT TERM
+
+if [ -n "${ROOT_DIR}" ] && [ -x "${ROOT_DIR}/term1zz" ]; then
+    cp -f "${ROOT_DIR}/term1zz" "${TARGET_BIN}"
+    chmod +x "${TARGET_BIN}"
+    if [ -d "${ROOT_DIR}/dotfiles" ]; then
+        cp -R "${ROOT_DIR}/dotfiles"/. "${INSTALL_DIR}/dotfiles/"
+    fi
+elif [ -n "${ROOT_DIR}" ] && [ -f "${ROOT_DIR}/workspace.blood" ] && command -v blood >/dev/null 2>&1; then
+    (cd "${ROOT_DIR}" && blood build term1zz.main -o "${TARGET_BIN}")
+    if [ -d "${ROOT_DIR}/dotfiles" ]; then
+        cp -R "${ROOT_DIR}/dotfiles"/. "${INSTALL_DIR}/dotfiles/"
+    fi
+else
+    OS="$(detect_os)"
+    ARCH="$(detect_arch)"
+    TMP_DIR="$(mktemp -d)"
+    REL_URL="https://github.com/${REPO}/releases/latest/download/term1zz-${OS}-${ARCH}.tar.gz"
+    if fetch "${REL_URL}" "${TMP_DIR}/release.tar.gz" 2>/dev/null; then
+        tar -xzf "${TMP_DIR}/release.tar.gz" -C "${TMP_DIR}"
+        cp -f "${TMP_DIR}/term1zz" "${TARGET_BIN}"
+        chmod +x "${TARGET_BIN}"
+        if [ -d "${TMP_DIR}/dotfiles" ]; then
+            cp -R "${TMP_DIR}/dotfiles"/. "${INSTALL_DIR}/dotfiles/"
+        fi
+    else
+        SRC_URL="https://github.com/${REPO}/archive/refs/heads/main.tar.gz"
+        fetch "${SRC_URL}" "${TMP_DIR}/src.tar.gz"
+        mkdir -p "${TMP_DIR}/src"
+        tar -xzf "${TMP_DIR}/src.tar.gz" -C "${TMP_DIR}/src" --strip-components=1
+        if [ -d "${TMP_DIR}/src/dotfiles" ]; then
+            cp -R "${TMP_DIR}/src/dotfiles"/. "${INSTALL_DIR}/dotfiles/"
+        fi
+        if [ -f "${TMP_DIR}/src/workspace.blood" ] && command -v blood >/dev/null 2>&1; then
+            (cd "${TMP_DIR}/src" && blood build term1zz.main -o "${TARGET_BIN}")
         else
-            fail "Cannot install Go: administrative escalation tool (sudo, run0, doas) not found."
+            printf "No prebuilt release for %s/%s and 'blood' is not on PATH.\n" "${OS}" "${ARCH}" >&2
+            exit 1
         fi
     fi
-
-    if command -v pacman >/dev/null 2>&1; then
-        ${ESCALATE} pacman -S --needed --noconfirm go
-    elif command -v dnf >/dev/null 2>&1; then
-        ${ESCALATE} dnf install -y golang
-    elif command -v apt-get >/dev/null 2>&1; then
-        ${ESCALATE} apt-get update && ${ESCALATE} apt-get install -y golang-go
-    elif command -v apk >/dev/null 2>&1; then
-        ${ESCALATE} apk add go
-    elif command -v moss >/dev/null 2>&1; then
-        ${ESCALATE} moss install -y golang
-    elif command -v zypper >/dev/null 2>&1; then
-        ${ESCALATE} zypper --non-interactive install go
-    elif command -v xbps-install >/dev/null 2>&1; then
-        ${ESCALATE} xbps-install -y go
-    elif command -v brew >/dev/null 2>&1; then
-        brew install go
-    elif [ "${OS}" = "darwin" ]; then
-        fail "Homebrew not found. Please install Homebrew from https://brew.sh first to build Term1zz on macOS."
-    else
-        fail "Could not find a supported package manager to install Go."
-    fi
-    ok "Go compiler installed."
-}
-
-banner
-
-OS="$(detect_os)"
-ARCH="$(detect_arch)"
-info "Detected platform: ${OS}/${ARCH}"
-
-# Ensure macOS standard Homebrew paths are in PATH
-if [ "${OS}" = "darwin" ]; then
-    for brew_path in /opt/homebrew/bin /usr/local/bin; do
-        if [ -d "${brew_path}" ]; then
-            case ":${PATH}:" in
-                *:"${brew_path}":*) ;;
-                *) export PATH="${brew_path}:${PATH}" ;;
-            esac
-        fi
-    done
 fi
 
-# Determine whether running from inside a local checkout
-SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-LOCAL_STOW=""
-
-if [ -d "${SCRIPT_DIR}/../stow" ]; then
-    LOCAL_STOW="${SCRIPT_DIR}/../stow"
-elif [ -d "${SCRIPT_DIR}/stow" ]; then
-    LOCAL_STOW="${SCRIPT_DIR}/stow"
-fi
-
-# Ensure bin directory exists and is in PATH for this process
-mkdir -p "${BIN_DIR}"
+printf "Installed %s\n" "${TARGET_BIN}"
 case ":${PATH}:" in
     *:"${BIN_DIR}":*) ;;
-    *)
-        export PATH="${BIN_DIR}:${PATH}"
-        warn "${BIN_DIR} is not in your default PATH. Added temporarily."
-        ;;
+    *) printf "Add %s to PATH to run 'term1zz' from anywhere.\n" "${BIN_DIR}" ;;
 esac
 
-# 1. Use existing binary if already compiled in local repository
-if [ -n "${LOCAL_STOW}" ] && [ -x "${SCRIPT_DIR}/../term1zz" ]; then
-    info "Using existing local Term1zz binary..."
-    cp -f "${SCRIPT_DIR}/../term1zz" "${TARGET_BIN}"
-    chmod +x "${TARGET_BIN}"
-    ok "Installed Term1zz to ${TARGET_BIN}"
-
-# 2. Compile directly if Go is already installed and local source exists
-elif [ -n "${LOCAL_STOW}" ] && [ -f "${SCRIPT_DIR}/../cmd/term1zz/main.go" ] && command -v go >/dev/null 2>&1; then
-    info "Building Term1zz from local source..."
-    (cd "${SCRIPT_DIR}/.." && go build -o "${TARGET_BIN}" ./cmd/term1zz) || fail "Local build failed."
-    ok "Built ${TARGET_BIN}"
-
-# 3. Otherwise try to fetch official pre-built binary release from GitHub
-else
-    RELEASE_URL="https://github.com/${REPO}/releases/latest/download/term1zz-${OS}-${ARCH}.tar.gz"
-    TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t 'term1zz')"
-    cleanup() {
-        rm -rf "${TMP_DIR}"
-    }
-    trap cleanup EXIT INT TERM
-
-    ARCHIVE="${TMP_DIR}/term1zz.tar.gz"
-
-    info "Fetching latest Term1zz release..."
-    if fetch_url "${RELEASE_URL}" "${ARCHIVE}" 2>/dev/null; then
-        tar -xzf "${ARCHIVE}" -C "${TMP_DIR}" || fail "Failed to extract release archive."
-        if [ -f "${TMP_DIR}/term1zz" ]; then
-            mv -f "${TMP_DIR}/term1zz" "${TARGET_BIN}"
-            chmod +x "${TARGET_BIN}"
-            ok "Installed Term1zz to ${TARGET_BIN}"
-        else
-            fail "Release archive did not contain term1zz binary."
-        fi
-    else
-        # 4. GitHub release not available (e.g. testing in fresh container before first GH tag)
-        info "Pre-built release not found on GitHub."
-
-        if ! command -v go >/dev/null 2>&1; then
-            install_go_toolchain
-        fi
-
-        if [ -n "${LOCAL_STOW}" ] && [ -f "${SCRIPT_DIR}/../cmd/term1zz/main.go" ]; then
-            info "Building Term1zz from local source..."
-            (cd "${SCRIPT_DIR}/.." && go build -o "${TARGET_BIN}" ./cmd/term1zz) || fail "Build failed."
-            ok "Built ${TARGET_BIN}"
-        else
-            info "Installing Term1zz via go install..."
-            GOBIN="${BIN_DIR}" go install "github.com/${REPO}/cmd/term1zz@latest" || fail "Go install failed."
-            ok "Installed Term1zz via go install."
-        fi
-    fi
+if [ "${NO_RUN}" -eq 1 ]; then
+    printf "Run: term1zz\n"
+    exit 0
 fi
 
-# Synchronize dotfiles repository
-mkdir -p "${INSTALL_DIR}"
-if [ -n "${LOCAL_STOW}" ]; then
-    info "Using local configurations from ${LOCAL_STOW}."
-    mkdir -p "${INSTALL_DIR}/stow"
-    cp -R "${LOCAL_STOW}"/* "${INSTALL_DIR}/stow/" 2>/dev/null || true
-else
-    info "Updating configuration templates at ${INSTALL_DIR}..."
-    CONFIGS_TAR="https://github.com/${REPO}/archive/refs/heads/main.tar.gz"
-    TMP_SRC="${TMP_DIR}/source.tar.gz"
-    if fetch_url "${CONFIGS_TAR}" "${TMP_SRC}" 2>/dev/null; then
-        mkdir -p "${TMP_DIR}/src"
-        tar -xzf "${TMP_SRC}" -C "${TMP_DIR}/src" --strip-components=1
-        if [ -d "${TMP_DIR}/src/stow" ]; then
-            mkdir -p "${INSTALL_DIR}/stow"
-            cp -R "${TMP_DIR}/src/stow"/* "${INSTALL_DIR}/stow/"
-            ok "Configurations synchronized."
-        fi
-    fi
-fi
-
-# Prime administrative credentials if non-root and sudo/doas is available
-if [ "$(id -u)" -ne 0 ]; then
-    if command -v sudo >/dev/null 2>&1; then
-        info "Checking administrative privileges..."
-        sudo -v || true
-    elif command -v doas >/dev/null 2>&1; then
-        doas -v || true
-    fi
-fi
-
-ok "Term1zz is ready."
-printf "\n"
-
-# Run Term1zz
-# In non-interactive contexts (e.g. redirected or without terminal), run directly.
-# When interactive, attach to TTY if needed.
 if [ -t 0 ]; then
-    exec "${TARGET_BIN}" --stow-dir "${INSTALL_DIR}/stow" "$@"
+    # shellcheck disable=SC2086
+    exec "${TARGET_BIN}" --dotfiles-dir "${INSTALL_DIR}/dotfiles" ${PASS_ARGS}
 elif (exec < /dev/tty) 2>/dev/null; then
-    exec "${TARGET_BIN}" --stow-dir "${INSTALL_DIR}/stow" "$@" < /dev/tty
+    # shellcheck disable=SC2086
+    exec "${TARGET_BIN}" --dotfiles-dir "${INSTALL_DIR}/dotfiles" ${PASS_ARGS} < /dev/tty
 else
-    exec "${TARGET_BIN}" --stow-dir "${INSTALL_DIR}/stow" "$@"
+    # shellcheck disable=SC2086
+    exec "${TARGET_BIN}" --dotfiles-dir "${INSTALL_DIR}/dotfiles" ${PASS_ARGS}
 fi

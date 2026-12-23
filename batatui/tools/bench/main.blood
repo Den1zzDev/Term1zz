@@ -1,0 +1,38 @@
+namespace app
+
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+    let name = args[0]
+    let w = std.num.parse_u64(args[1]) ?? 0
+    let h = std.num.parse_u64(args[2]) ?? 0
+    let frames = std.num.parse_u64(args[3]) ?? 0
+    let warmup = std.num.parse_u64(args[4]) ?? 0
+    let check = args[5] == "check"
+    let today = std.time.civil_from_days(0)
+    let sink = batatui.TestBackend.new(w,h)
+    let t = batatui.Terminal {}
+    let area = sink.screen.area
+    let start = 0u64
+    for i in 0..frames+warmup {
+        if i == warmup { start = std.sys.Clock.now() }
+        t.draw(mut sink,area) { mut f =>
+            if name == "label" {
+                f.render_widget("Frame A",area)
+            } else if name != "blank" {
+                let app = batatui.App { name: name.clone(), n: i, m: i }
+                app.render(mut f.buffer,today)
+            }
+        }
+        if check { std.sys.Stdio.write_out(t.previous.dump())? }
+    }
+    let elapsed = std.sys.Clock.now()-start
+    if !check {
+        std.sys.Stdio.write_out("$elapsed\n")?
+        std.sys.Stdio.write_out(t.previous.dump())?
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc } {
+        run(std.os.args()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("I/O failed") }
+    }
+}

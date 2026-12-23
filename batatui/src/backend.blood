@@ -1,0 +1,121 @@
+namespace batatui
+
+@derive(Copy, Eq)
+pub enum Viewport { Fullscreen, Fixed(Rect), Inline(u64) }
+@derive(Copy, Eq)
+pub enum ClearType { All, AfterCursor, BeforeCursor, CurrentLine, UntilNewLine }
+
+/// A backend accepts completed frames. Implementations can retain the frame,
+/// emit an ANSI diff, or translate the cells to another display protocol.
+pub trait Backend {
+    fn present(mut sink: Self, previous: Buffer, frame: Frame, viewport: Viewport)
+}
+pub fn Terminal.draw<B: Backend>(mut t: Terminal, mut sink: B, screen: Rect, render: (mut Frame) -> ()) {
+    let a = t.viewport.area(screen)
+    let f = t.frame(a)
+    render(mut f)
+    sink.present(t.previous,f,t.viewport)
+    t.previous = move f.buffer
+    t.count += 1
+}
+pub fn Viewport.area(v: Viewport, screen: Rect) -> Rect {
+    match v {
+        .Fullscreen => screen
+        .Inline(h) => Rect { h: min(h,screen.h), ..screen }
+        .Fixed(area) => screen.intersection(area)
+    }
+}
+pub struct AnsiBackend { pub output: str = "" }
+impl Backend for AnsiBackend {
+    fn present(mut sink: Self, previous: Buffer, frame: Frame, viewport: Viewport) {
+        sink.output = ansi_diff(previous,frame,viewport)
+    }
+}
+pub struct TestBackend {
+    pub screen: Buffer
+    pub cursor: Option<(u64,u64)> = .None
+    pub scrollback: Vec<Buffer> = []
+}
+pub fn TestBackend.new(w: u64, h: u64) -> TestBackend {
+    TestBackend { screen: Buffer.new(rect(0,0,w,h)) }
+}
+impl Backend for TestBackend {
+    fn present(mut sink: Self, previous: Buffer, frame: Frame, viewport: Viewport) {
+        sink.screen.blit(frame.buffer,frame.buffer.area.x,frame.buffer.area.y)
+        sink.cursor = frame.cursor
+    }
+}
+pub fn Buffer.blit(mut dst: Buffer, src: Buffer, x: u64, y: u64) {
+    let a = dst.area.intersection(rect(x,y,src.area.w,src.area.h))
+    for j in a.y..a.bottom() {
+        for i in a.x..a.right() {
+            let at = dst.index(i,j)
+            dst.cells[at] = src.cells[(j-y)*src.area.w+i-x].clone()
+        }
+    }
+}
+pub fn Buffer.resize(mut b: Buffer, area: Rect) {
+    let next = Buffer.new(area)
+    next.blit(b,b.area.x,b.area.y)
+    b = move next
+}
+pub fn Buffer.merge(mut b: Buffer, overlay: Buffer) {
+    let area = b.area.union(overlay.area)
+    if area != b.area { b.resize(area) }
+    b.blit(overlay,overlay.area.x,overlay.area.y)
+}
+pub fn TestBackend.clear_region(mut t: TestBackend, kind: ClearType) {
+    let a = t.screen.area
+    let (x,y) = t.cursor ?? (a.x,a.y)
+    match kind {
+        .All => t.screen.clear(a)
+        .AfterCursor => {
+            t.screen.clear(rect(x,y,sub(a.right(),x),1))
+            t.screen.clear(rect(a.x,y+1,a.w,sub(a.bottom(),y+1)))
+        }
+        .BeforeCursor => {
+            t.screen.clear(rect(a.x,a.y,a.w,sub(y,a.y)))
+            t.screen.clear(rect(a.x,y,sub(x,a.x)+1,1))
+        }
+        .CurrentLine => t.screen.clear(rect(a.x,y,a.w,1))
+        .UntilNewLine => t.screen.clear(rect(x,y,sub(a.right(),x),1))
+    }
+}
+/// Positive amounts scroll toward the top. Only full-width top rows enter history.
+pub fn TestBackend.scroll(mut t: TestBackend, area: Rect, amount: i64) {
+    let r = t.screen.area.intersection(area)
+    if amount == 0 || r.empty() { return }
+    let old = t.screen.clone()
+    let count = min(amount.abs().to_u64(),r.h)
+    if amount > 0 && r.y == old.area.y && r.w == old.area.w {
+        for j in 0..count {
+            let saved = Buffer.new(old.area.row(j))
+            saved.blit(old,old.area.x,old.area.y)
+            t.scrollback.push(move saved)
+        }
+    }
+    t.screen.clear(r)
+    for j in 0..r.h-count {
+        let dy = if amount > 0 { r.y+j } else { r.y+j+count }
+        let sy = if amount > 0 { r.y+j+count } else { r.y+j }
+        for x in r.x..r.right() {
+            let i = old.index(x,dy)
+            t.screen.cells[i] = old.cells[old.index(x,sy)].clone()
+        }
+    }
+}
+test "fixed viewport draw, clear and scroll preserve cells outside" {
+    let sink = TestBackend.new(7,3)
+    let t = Terminal { viewport: .Fixed(rect(2,1,3,1)) }
+    let bounds = sink.screen.area
+    t.draw(mut sink,bounds) { mut f =>
+        let a = f.buffer.area
+        f.render_widget("abc",a)
+        f.cursor = .Some((3,1))
+    }
+    assert sink.screen.plain() == "       \n  abc  \n       \n"
+    sink.clear_region(.UntilNewLine)
+    sink.scroll(bounds,1)
+    assert sink.screen.plain().starts_with("  a    \n")
+    assert sink.scrollback.len() == 1
+}

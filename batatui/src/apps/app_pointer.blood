@@ -1,0 +1,161 @@
+namespace batatui
+
+pub struct Drawing {
+    pub points: Vec<(u64,u64,Color)> = []
+    pub cursor: Option<(u64,u64)> = .None
+    pub color: Color = .Reset
+    pub dx: i64 = 0
+    pub dy: i64 = 0
+    pub buttons: u64 = 0
+    pub normal: bool = false
+}
+pub fn Program.pointer(mut p: Program, button: u64, x: u64, y: u64, released: bool) {
+    if p.name == "custom-widget" {
+        p.n = min(x/15,2)
+        p.drawing.normal = false
+        if !released && button == 0 { p.drawing.buttons ^= 1u64 << p.n }
+        return
+    }
+    p.drawing.cursor = .Some((x,y))
+    if released || button >= 64 || button%4 == 3 { return }
+    let color = p.drawing.color
+    let size = p.drawing.points.len()
+    if p.name == "canvas" {
+        if button >= 32 { p.drawing.points.push((x,y,.White)) }
+        return
+    }
+    if button < 32 || size == 0 { p.drawing.points.push((x,y,color)); return }
+    let (a,b,_) = p.drawing.points[size-1]
+    let steps = min(65536,max(max(x,a)-min(x,a),max(y,b)-min(y,b)))
+    for i in 1..=steps {
+        let u = (a*(steps-i)+x*i+steps/2)/steps
+        let v = (b*(steps-i)+y*i+steps/2)/steps
+        p.drawing.points.push((u,v,color))
+    }
+}
+pub fn Program.pointer_key(mut p: Program,key: str) {
+    if p.name == "custom-widget" {
+        let old = p.n%3
+        match key {
+            "h" | "\x1b[D" => p.n = sub(old,1)
+            "l" | "\x1b[C" => p.n = min(old+1,2)
+            " " => {
+                p.drawing.buttons ^= 1u64 << old
+                p.drawing.normal = p.drawing.buttons & (1u64 << old) == 0
+                return
+            }
+            _ => { return }
+        }
+        p.drawing.normal = false
+        p.drawing.buttons &= 7 ^ (1u64 << old)
+    } else if p.name == "mouse-drawing" {
+        if key == " " {
+            p.m = (p.m%16777216*1664525+1013904223)%16777216
+            p.drawing.color = rgb(p.m)
+        }
+    } else {
+        match key {
+            "j" | "\x1b[B" => p.drawing.dy += 1
+            "k" | "\x1b[A" => p.drawing.dy -= 1
+            "h" | "\x1b[D" => p.drawing.dx -= 1
+            "l" | "\x1b[C" => p.drawing.dx += 1
+            "\r" | "\n" => p.m = (p.m+1)%9
+            _ => {}
+        }
+    }
+}
+priv fn rgb(v: u64) -> Color { .Rgb((v/65536%256).to_u8(),(v/256%256).to_u8(),(v%256).to_u8()) }
+
+pub struct Button {
+    pub label: str
+    pub hue: u64
+    pub active: bool
+    pub selected: bool
+}
+priv fn button_color(i: u64, v: u8) -> Color {
+    if i == 0 { return .Rgb(v,v/3,v/3) }
+    if i == 1 { return .Rgb(v/3,v,v/3) }
+    .Rgb(v/3,v/2,v)
+}
+impl Widget for Button {
+    fn draw(w: Self, area: Rect, mut b: Buffer) {
+        let bg = if w.selected && !w.active { 192u8 } else { 144u8 }
+        b.paint(area,Style { fg: button_color(w.hue,48),bg: button_color(w.hue,bg) })
+        if area.h > 2 {
+            let _ = b.write(area.row(0),repeat("▔",area.w),fg(button_color(w.hue,if w.active { 96 } else { 192 })))
+        }
+        if area.h > 1 {
+            let _ = b.write(area.row(area.h-1),repeat("▁",area.w),fg(button_color(w.hue,if w.active { 192 } else { 96 })))
+        }
+        b.label(area.row(sub(area.h,1)/2),w.label,.Center,Style {})
+    }
+}
+pub fn Program.buttons(p: Program,mut f: Frame) {
+    let a = split(f.buffer.area,.Vertical,[.Length(1),.Max(3),.Length(1),.Min(0)],0)
+    f.render_widget("Custom Widget Example (mouse enabled)",a[0])
+    let cols = split(a[1],.Horizontal,[.Length(15),.Length(15),.Length(15)],0)
+    let names = ["Red","Green","Blue"]
+    for i in 0..3 {
+        f.render_widget(Button { label: names[i].clone(),hue: i,active: p.drawing.buttons & (1u64 << i) != 0,
+            selected: p.n%3 == i && !p.drawing.normal },cols[i])
+    }
+    f.render_widget("←/→: select, Space: toggle, q: quit",a[2])
+}
+pub fn Drawing.draw(d: Drawing,mut b: Buffer) {
+    let a = b.area
+    for tup in d.points {
+        let (x,y,color) = tup
+        b.set(min(a.w-1,x),min(a.h-1,y),"█",fg(color))
+    }
+    if d.cursor is .Some(pos) {
+        let (x,y) = pos
+        b.set(min(a.w-1,x),min(a.h-1,y),"╳",Style { bg: d.color })
+    }
+    b.label(a.row(0),"Mouse Example ('Esc' to quit. Click / drag to draw. 'Space' to change color)",.Center,Style {})
+}
+priv fn bounce(t: u64, limit: u64) -> f64 {
+    let n = t%(2*limit)
+    min(n,2*limit-n).to_f64()
+}
+pub fn Program.canvas(p: Program,mut b: Buffer) {
+    let areas = split(b.area,.Vertical,[.Length(2),.Fill(1),.Fill(1)],0)
+    let top = split(areas[1],.Horizontal,[.Fill(1),.Fill(1)],0)
+    let low = split(areas[2],.Horizontal,[.Fill(1),.Fill(1)],0)
+    let markers: Vec<Marker> = [.Dot,.Braille,.Block,.HalfBlock,.Quadrant,.Sextant,.Octant,.Custom(215),.Bar]
+    let mark = markers[p.m%9]
+    let header = Text { lines: [rich([span("Canvas Example",mods(BOLD))]),line("<q> Quit | <enter> Change Marker | <hjkl> Move")] }
+    Paragraph { content: header,alignment: .Center }.render(areas[0],mut b)
+    let world = Canvas.new(panel(mut b,low[0],"World"),Bounds { left: -180.0,right: 180.0,bottom: -90.0,top: 90.0 },mark)
+    world.world(true,muted())
+    world.print(point(p.drawing.dx.to_f64(),-p.drawing.dy.to_f64()),rich([span("You are here",fg(peach()))]))
+    world.finish(mut b)
+    let pad = Canvas.new(panel(mut b,top[0],"Draw here"),Bounds { right: top[0].w.to_f64(),top: top[0].h.to_f64() },mark)
+    for tup in p.drawing.points {
+        let (x,y,col) = tup
+        pad.dot(point(x.to_f64()-top[0].x.to_f64(),top[0].bottom().to_f64()-y.to_f64()),col)
+    }
+    pad.finish(mut b)
+    let pong = Canvas.new(panel(mut b,top[1],"Pong"),Bounds { left: 10.0,right: 210.0,bottom: 10.0,top: 110.0 },mark)
+    pong.circle(point(19.0+bounce(p.ticks+1,182),19.0+bounce(p.ticks+21,82)),10.0,coral())
+    pong.finish(mut b)
+    let boxes = Canvas.new(panel(mut b,low[1],"Rects"),Bounds { right: low[1].w.to_f64(),top: low[1].h.to_f64()*2.0-4.0 },mark)
+    for i in 0..12 {
+        let x = (i*i+3*i).to_f64()/2.0+2.0
+        boxes.rectangle(point(x,2.0),i.to_f64(),i.to_f64(),scarlet())
+        boxes.rectangle(point(x,21.0),i.to_f64(),i.to_f64(),peach())
+    }
+    for i in 0..100 {
+        if i%10 != 0 {
+            boxes.print(point(i.to_f64()+1.0,0.0),line("${i%10}"))
+            if i%2 == 0 { boxes.print(point(0.0,i.to_f64()),line("${i%10}")) }
+        }
+    }
+    boxes.finish(mut b)
+}
+test "mouse drags fill intermediate cells and releases end the stroke" {
+    let p = Program.new("mouse-drawing",0,0)
+    p.pointer(0,2,2,false)
+    p.pointer(32,8,2,false)
+    p.pointer(0,8,3,true)
+    assert p.drawing.points.len() == 7
+}

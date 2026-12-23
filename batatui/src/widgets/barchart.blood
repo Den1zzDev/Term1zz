@@ -1,0 +1,151 @@
+namespace batatui
+
+pub struct Bar {
+    pub value: u64
+    pub label: str = ""
+    pub display: Option<str> = .None
+    pub style: Style = Style {}
+    pub value_style: Style = Style {}
+}
+pub struct BarGroup {
+    pub bars: Vec<Bar> = []
+    pub label: str = ""
+    pub alignment: Alignment = .Left
+}
+pub struct BarChart {
+    pub symbols: BarSet = .NineLevels
+    pub groups: Vec<BarGroup> = []
+    pub direction: Direction = .Vertical
+    pub bar_width: u64 = 1
+    pub bar_gap: u64 = 1
+    pub group_gap: u64 = 0
+    pub maximum: Option<u64> = .None
+    pub style: Style = Style {}
+    pub bar_style: Style = Style {}
+    pub value_style: Style = Style {}
+    pub label_style: Style = Style {}
+}
+priv fn BarChart.vertical_bar(chart: BarChart, mut b: Buffer, bar: Bar, r: Rect, peak: u64, labels: bool) {
+    let ticks = scale_ticks(bar.value,peak,r.h)
+    let st = chart.bar_style.patch(bar.style)
+    for i in 0..r.h {
+        let symbol = chart.symbols.symbol(sub(ticks,i*8))
+        for x in r.x..r.right() { b.set(x,r.bottom()-1-i,symbol,st) }
+    }
+    let value = bar.display.clone() ?? "${bar.value}"
+    if bar.value > 0 && (width(value) < r.w || (width(value) == r.w && ticks >= 8)) {
+        b.label(r.row(r.h-1),value,.Center,chart.value_style.patch(bar.value_style))
+    }
+    if labels {
+        let w = min(r.w,width(bar.label))
+        let _ = b.write(rect(r.x+(r.w-w)/2,r.bottom(),w,1),bar.label,chart.label_style)
+    }
+}
+priv fn BarChart.horizontal_bar(chart: BarChart, mut b: Buffer, bar: Bar, r: Rect, peak: u64, margin: u64) {
+    let x = r.x+margin
+    let size = sub(r.w,margin)
+    let len = scale_ticks(bar.value,peak,size)/8
+    let style = chart.bar_style.patch(bar.style)
+    let full = chart.symbols.symbol(8)
+    let empty = chart.symbols.symbol(0)
+    for j in r.y..r.bottom() {
+        for i in 0..len { b.set(x+i,j,full,style) }
+        for i in len..size { b.set(x+i,j,empty,style) }
+    }
+    let y = r.y+r.h/2
+    let _ = b.write(rect(r.x,y,min(margin,r.w),1),bar.label,chart.label_style)
+    let value = bar.display.clone() ?? "${bar.value}"
+    let _ = b.write(rect(x,y,size,1),value,style)
+    b.paint(rect(x,y,min(len,width(value)),1),chart.value_style.patch(bar.value_style))
+}
+pub fn BarChart.render(chart: BarChart, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    if a.empty() || chart.bar_width == 0 { return }
+    b.paint(a,chart.style)
+    let peak: u64 = 1
+    let label_size: u64 = 0
+    let group_labels = false
+    for g in chart.groups {
+        if !g.label.is_empty() { group_labels = true }
+        for bar in g.bars {
+            label_size = max(label_size,width(bar.label))
+            peak = max(peak,bar.value)
+        }
+    }
+    peak = max(1,chart.maximum ?? peak)
+    let vertical = chart.direction == .Vertical
+    let margin: u64 = if label_size == 0 { 0 } else { label_size+1 }
+    let labels: u64 = if label_size > 0 && a.h > 1 { 1 } else { 0 }
+    group_labels = group_labels && a.h > labels+1
+    let height = a.h-labels-if group_labels { 1 } else { 0 }
+    let size = if vertical { a.w } else { a.h }
+    let step = chart.bar_width+chart.bar_gap
+    let pos: u64 = 0
+    for g in chart.groups {
+        if g.bars.is_empty() { continue }
+        let count = min(g.bars.len(),(sub(size,pos)+chart.bar_gap)/step)
+        if count == 0 { break }
+        let start = pos
+        for i in 0..count {
+            if vertical {
+                chart.vertical_bar(mut b,g.bars[i],rect(a.x+pos,a.y,chart.bar_width,height),peak,labels > 0)
+            } else {
+                chart.horizontal_bar(mut b,g.bars[i],rect(a.x,a.y+pos,a.w,chart.bar_width),peak,margin)
+            }
+            pos += step
+        }
+        if !g.label.is_empty() {
+            if vertical && group_labels {
+                b.label(rect(a.x+start,a.bottom()-1,count*step-chart.bar_gap,1),g.label,g.alignment,chart.label_style)
+            } else if !vertical && chart.group_gap > 0 && pos-chart.bar_gap < size {
+                b.label(rect(a.x+margin,a.y+pos-chart.bar_gap,sub(a.w,margin),1),g.label,g.alignment,chart.label_style)
+            }
+        }
+        pos += chart.group_gap
+    }
+}
+priv fn revenue() -> Vec<BarGroup> {
+    let periods = ["Jan","Feb","Mar","Apr"]
+    let labels = ["BITE","TART","BAKE"]
+    let colors: Vec<Color> = [.Blue,.White,.LightRed]
+    let values: Vec<u64> = [8500,6500,7000,9000,7500,8500,9500,4500,8200,6300,4000,5000]
+    let groups: Vec<BarGroup> = []
+    for i in 0..4 {
+        let g = BarGroup { label: periods[i].clone(), alignment: .Center }
+        for j in 0..3 {
+            let v = values[i*3+j]
+            g.bars.push(Bar { label: labels[j].clone(), value: v, display: .Some("${v/1000}.${v%1000/100}M"),
+                style: fg(colors[j]), value_style: Style { fg: .Black, bg: colors[j] } })
+        }
+        groups.push(move g)
+    }
+    groups
+}
+priv fn example_bars(mut b: Buffer, grouped: bool) {
+    let area = body(mut b,if grouped { "BarChart Widget (Grouped)" } else { "BarChart Widget" })
+    let first = if grouped { Constraint.Fill(1) } else { Constraint.Length(28) }
+    let a = split(area,.Horizontal,[first,.Fill(1)],1)
+    let chart = BarChart { bar_width: 6 }
+    if grouped {
+        chart.groups = revenue()
+        chart.bar_gap = 0
+        chart.group_gap = 2
+    } else {
+        chart.groups.push(BarGroup { bars: [
+            Bar { label: "Red", value: 30, style: fg(.Red) },
+            Bar { label: "Blue", value: 20, style: fg(.Blue) },
+            Bar { label: "Green", value: 15, style: fg(.Green) },
+            Bar { label: "Yellow", value: 10, style: fg(.Yellow) }
+        ] })
+    }
+    chart.render(a[0],mut b)
+    chart.direction = .Horizontal
+    chart.bar_width = if grouped { 1 } else { 3 }
+    chart.render(a[1],mut b)
+}
+test "grouped charts fit only complete bars" {
+    let a = rect(0,0,5,3)
+    let b = Buffer.new(a)
+    BarChart { groups: revenue(), bar_width: 6 }.render(a,mut b)
+    assert b.plain() == repeat("     \n",3)
+}

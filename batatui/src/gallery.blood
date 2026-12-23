@@ -1,0 +1,103 @@
+namespace batatui
+
+priv fn gallery(mut app: App, mut frame: Frame) {
+    let a = frame.buffer.area
+    frame.buffer.paint(a,blood_style())
+    let names = if app.apps { programs() } else { examples() }
+    let panels = split(a,.Vertical,[.Length(1),.Fill(1),.Length(1)],0)
+    let section = if app.apps { "Apps" } else { "Widget examples" }
+    let header = rich([span(" Batatui ",active_style()),
+        span("  $section   /   v0.1.0",fg(cream()))])
+    frame.render_widget(header,panels[0])
+    let main = panels[1]
+    let menu = main
+    if main.w >= 63 {
+        let cols = split(main,.Horizontal,[.Fill(1),.Length(36)],1)
+        menu = cols[0]
+        if main.h >= 16 {
+            frame.render_widget(BatatuiMascot {},cols[1].centered(32,16))
+        } else {
+            frame.render_widget(BatatuiLogo { small: true },cols[1].centered(29,3))
+        }
+    }
+    let border = Block { kind: .Rounded, title: " Examples ", border_style: fg(muted()) }
+    frame.render_widget(border,menu)
+    let list = List {
+        items: [], style: fg(cream()), symbol: plain(" › "), scroll_padding: 1
+        highlight: active_style()
+    }
+    for name in names { list.items.push(text(name)) }
+    let selection = Selection { selected: .Some(app.index), offset: app.list_offset }
+    frame.render_stateful_widget(list,border.inner(menu),mut selection)
+    app.list_offset = selection.offset
+    frame.render_widget(span(" ↑/↓ select   Tab widgets/apps   Enter open   Esc back   q quit",fg(coral())),panels[2])
+}
+impl Application for App {
+    fn take_history(mut app: Self) -> Vec<str> {
+        std.mem.take(mut app.program.pool.history)
+    }
+    fn wants_mouse(app: Self) -> bool { app.apps && (app.name == "mouse-drawing" || app.name == "custom-widget" || app.name == "canvas") }
+    fn tick_interval(app: Self, fallback: i32) -> i32 {
+        if app.apps && app.name != "gallery" { return app.program.interval() }
+        match app.name { "sparkline" => 16, "line-gauge" => 50, _ => fallback }
+    }
+    fn view(mut app: Self, mut frame: Frame, now: std.time.Timestamp) {
+        if app.name == "gallery" { gallery(mut app,mut frame) }
+        else if app.apps {
+            if app.program.frames == 0 && app.program.first_ns == 0 && app.from_gallery { app.program.seed = now.ns.to_u64()%1000000 }
+            app.program.frames += 1
+            if app.program.first_ns == 0 { app.program.first_ns = now.ns }
+            let elapsed = now.ns-app.program.first_ns
+            if elapsed >= 1000000000 {
+                app.program.fps = app.program.frames*10000000000/elapsed.to_u64()
+                app.program.frames = 0
+                app.program.first_ns = now.ns
+            }
+            app.program.draw(mut frame,std.time.utc(now).date)
+        }
+        else { app.render(mut frame.buffer,std.time.utc(now).date) }
+    }
+    fn on_event(mut app: Self, event: Event, area: Rect) -> Action {
+        if event is .Resize(_) && (!app.apps || app.name == "gallery") { return .Redraw }
+        if app.apps && app.name != "gallery" {
+            let action = app.program.handle(event,area)
+            if action != .Quit || !app.from_gallery { return action }
+            app.name = "gallery"
+            return .Redraw
+        }
+        if event is .Tick {
+            if app.name != "line-gauge" && app.name != "sparkline" { return .Continue }
+            let _ = update(mut app,"",area.w)
+            return .Redraw
+        }
+        let .Key(key) = event else { return .Continue }
+        if app.name == "gallery" {
+            let names = if app.apps { programs() } else { examples() }
+            match key {
+                "q" | "\x1b" => { return .Quit }
+                "j" | "\x1b[B" => app.index = (app.index+1)%names.len()
+                "k" | "\x1b[A" => app.index = (app.index+names.len()-1)%names.len()
+                "\t" | "\x1b[Z" => { app.apps = !app.apps; app.index = 0; app.list_offset = 0 }
+                "g" => app.index = 0
+                "G" => app.index = names.len()-1
+                "\r" | "\n" | "\x1b[C" => {
+                    app.name = names[app.index].clone()
+                    if app.apps && (app.name == "async-github" || app.name == "inline" ||
+                        app.name == "demo2" || app.name == "release-header") { app.launch_separately = true; return .Quit }
+                    if app.apps { app.program = Program.new(app.name,0,0) }
+                    app.offset = 0
+                    app.n = 0
+                    app.m = 0
+                    app.paused = false
+                }
+                _ => {}
+            }
+            return .Redraw
+        }
+        if !update(mut app,key,area.w) {
+            if !app.from_gallery { return .Quit }
+            app.name = "gallery"
+        }
+        .Redraw
+    }
+}

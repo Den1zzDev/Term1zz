@@ -1,0 +1,286 @@
+namespace batatui
+
+@derive(Copy, Eq)
+pub enum Marker { Dot, Block, Bar, HalfBlock, Quadrant, Sextant, Octant, Braille, Custom(u32) }
+@derive(Copy)
+pub struct Point { pub x: f64, pub y: f64 }
+pub fn point(x: f64, y: f64) -> Point { Point { x, y } }
+
+@derive(Copy)
+pub struct Bounds {
+    pub left: f64 = 0.0, pub right: f64 = 1.0, pub bottom: f64 = 0.0, pub top: f64 = 1.0
+}
+priv fn Marker.scale(m: Marker) -> (u64,u64) {
+    match m {
+        .Braille | .Octant => (2,4)
+        .Sextant => (2,3)
+        .Quadrant => (2,2)
+        .HalfBlock => (1,2)
+        _ => (1,1)
+    }
+}
+priv fn Marker.symbol(m: Marker, mask: u64) -> str {
+    let code: u32 = match m {
+        .Braille => BRAILLE[mask]
+        .Octant => OCTANTS[mask]
+        .Sextant => SEXTANTS[mask]
+        .Quadrant => QUADRANTS[mask]
+        .Custom(c) => c
+        .Block => 9608
+        .Bar => 9604
+        _ => 8226
+    }
+    let out = ""
+    if code < 1114112 && (code < 55296 || code > 57343) { std.text.push_char(mut out,std.text.Char(code)) }
+    out
+}
+@derive(Copy)
+priv struct Pixel { mask: u64 = 0, upper: Color = .Inherit, lower: Color = .Inherit }
+pub struct Canvas {
+    pub area: Rect
+    pub bounds: Bounds
+    priv marker: Marker
+    priv pixels: Vec<Pixel>
+    priv labels: Vec<(Point,Line)> = []
+}
+pub fn Canvas.new(area: Rect, bounds: Bounds, marker: Marker) -> Canvas {
+    let pixels: Vec<Pixel> = Vec.with_capacity(area.w*area.h)
+    for _ in 0..area.w*area.h { pixels.push(Pixel {}) }
+    Canvas { area, bounds, marker, pixels }
+}
+pub fn Canvas.project(c: Canvas, p: Point) -> Option<(u64,u64)> {
+    let a = c.bounds
+    if c.area.empty() || a.left >= a.right || a.bottom >= a.top { return .None }
+    if !(p.x >= a.left && p.x <= a.right && p.y >= a.bottom && p.y <= a.top) { return .None }
+    let (sx,sy) = c.marker.scale()
+    let x = (p.x-a.left)*(c.area.w*sx-1).to_f64()/(a.right-a.left)
+    let y = (a.top-p.y)*(c.area.h*sy-1).to_f64()/(a.top-a.bottom)
+    .Some((x.round().to_u64(),y.round().to_u64()))
+}
+pub fn Canvas.paint(mut c: Canvas, x: u64, y: u64, color: Color) {
+    let (sx,sy) = c.marker.scale()
+    if x >= c.area.w*sx || y >= c.area.h*sy { return }
+    let i = (y/sy)*c.area.w+x/sx
+    c.pixels[i].mask |= 1u64 << (x%sx+sx*(y%sy))
+    if c.marker == .HalfBlock && y%2 == 1 { c.pixels[i].lower = color }
+    else { c.pixels[i].upper = color }
+}
+pub fn Canvas.dot(mut c: Canvas, p: Point, color: Color) {
+    if c.project(p) is .Some(pos) {
+        let (x,y) = pos
+        c.paint(x,y,color)
+    }
+}
+pub fn Canvas.layer(mut c: Canvas, mut b: Buffer) {
+    for i in 0..c.pixels.len() {
+        let pixel = c.pixels[i]
+        if pixel.mask == 0 { continue }
+        let x = c.area.x+i%c.area.w
+        let y = c.area.y+i/c.area.w
+        let s = Style { fg: pixel.upper, bg: pixel.lower }
+        let symbol = c.marker.symbol(pixel.mask)
+        if c.marker == .HalfBlock {
+            if pixel.mask == 2 { symbol = "▄"; s = fg(pixel.lower) }
+            else if pixel.lower == pixel.upper { symbol = "█" }
+            else { symbol = "▀" }
+        }
+        if c.marker == .Block { s.bg = s.fg }
+        b.set(x,y,symbol,s)
+        c.pixels[i] = Pixel {}
+    }
+}
+pub fn Canvas.set_marker(mut c: Canvas, mut b: Buffer, marker: Marker) {
+    c.layer(mut b)
+    c.marker = marker
+}
+pub fn Canvas.print(mut c: Canvas, p: Point, move label: Line) {
+    c.labels.push((p,move label))
+}
+pub fn Canvas.finish(mut c: Canvas, mut b: Buffer) {
+    c.layer(mut b)
+    let a = c.area
+    let bounds = c.bounds
+    for pair in c.labels {
+        let (p,l) = pair.clone()
+        if c.project(p).is_none() { continue }
+        let x = ((p.x-bounds.left)*(a.w-1).to_f64()/(bounds.right-bounds.left)).to_u64()
+        let y = ((bounds.top-p.y)*(a.h-1).to_f64()/(bounds.top-bounds.bottom)).to_u64()
+        l.render(rect(a.x+x,a.y+y,sub(a.w,x),1),mut b)
+    }
+    c.labels.clear()
+}
+priv fn outcode(r: Bounds, p: Point) -> u64 {
+    let code: u64 = 0
+    if p.x < r.left { code |= 1 }
+    if p.x > r.right { code |= 2 }
+    if p.y < r.bottom { code |= 4 }
+    if p.y > r.top { code |= 8 }
+    code
+}
+/// Clip to the world before rounding to the marker's subcell grid.
+priv fn clip(r: Bounds, from: Point, to: Point) -> Option<(Point,Point)> {
+    let a = from
+    let b = to
+    for _ in 0..9 {
+        let ca = outcode(r,a)
+        let cb = outcode(r,b)
+        if (ca | cb) == 0 { return .Some((a,b)) }
+        if (ca & cb) != 0 { return .None }
+        let code = if ca != 0 { ca } else { cb }
+        let p = a
+        if code & 12 != 0 {
+            p.y = if code & 8 != 0 { r.top } else { r.bottom }
+            p.x = a.x+(b.x-a.x)*(p.y-a.y)/(b.y-a.y)
+        } else {
+            p.x = if code & 2 != 0 { r.right } else { r.left }
+            p.y = a.y+(b.y-a.y)*(p.x-a.x)/(b.x-a.x)
+        }
+        if ca != 0 { a = p } else { b = p }
+    }
+    .None
+}
+pub fn Canvas.segment(mut c: Canvas, from: Point, to: Point, color: Color, fill: Option<f64>) {
+    let .Some((a,b)) = clip(c.bounds,from,to) else { return }
+    let .Some((x1,y1)) = c.project(a) else { return }
+    let .Some((x2,y2)) = c.project(b) else { return }
+    let steep = max(y1,y2)-min(y1,y2) >= max(x1,x2)-min(x1,x2)
+    let u1 = if steep { y1 } else { x1 }
+    let u2 = if steep { y2 } else { x2 }
+    let v1 = if steep { x1 } else { y1 }
+    let v2 = if steep { x2 } else { y2 }
+    let du = max(u1,u2)-min(u1,u2)
+    let dv = max(v1,v2)-min(v1,v2)
+    let start = if u1 > u2 { v2 } else { v1 }
+    let baseline: u64 = 0
+    if fill is .Some(level) {
+        let z = std.num.clamp(level,c.bounds.bottom,c.bounds.top)
+        let (_,row) = c.project(point(a.x,z)) ?? (0,0)
+        baseline = row
+    }
+    for i in 0..=du {
+        let u = min(u1,u2)+i
+        // Bresenham with strict > 0 on ties, starting at the lesser major coordinate.
+        let delta = if du == 0 { 0 } else { (2*i*dv+du-1)/(2*du) }
+        let v = if start == min(v1,v2) { start+delta } else { start-delta }
+        let x = if steep { v } else { u }
+        let y = if steep { u } else { v }
+        if fill.is_none() { c.paint(x,y,color) }
+        else { for j in min(y,baseline)..=max(y,baseline) { c.paint(x,j,color) } }
+    }
+}
+pub fn Canvas.rectangle(mut c: Canvas, p: Point, w: f64, h: f64, color: Color) {
+    let q = point(p.x+w,p.y+h)
+    let s = point(p.x,q.y)
+    let t = point(q.x,p.y)
+    c.segment(p,s,color,.None)
+    c.segment(s,q,color,.None)
+    c.segment(t,q,color,.None)
+    c.segment(p,t,color,.None)
+}
+pub fn Canvas.circle(mut c: Canvas, center: Point, radius: f64, color: Color) {
+    for i in 0..360 {
+        let radians = i.to_f64()*3.141592653589793/180.0
+        c.dot(point(center.x+radius*radians.cos(),center.y+radius*radians.sin()),color)
+    }
+}
+priv fn draw_map(mut c: Canvas, coords: [i32], color: Color) {
+    for i in 0..coords.len()/2 {
+        c.dot(point(coords[i*2].to_f64()/100000.0,coords[i*2+1].to_f64()/100000.0),color)
+    }
+}
+pub fn Canvas.world(mut c: Canvas, high: bool, color: Color) {
+    if high { draw_map(mut c,WORLD_HIGH_RESOLUTION,color) }
+    else { draw_map(mut c,WORLD_LOW_RESOLUTION,color) }
+}
+/// A shape can paint a single primitive or an entire layered scene.
+pub trait Shape {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer)
+}
+pub fn Canvas.draw<S: Shape>(mut c: Canvas, shape: S, mut b: Buffer) {
+    shape.paint_shape(mut c,mut b)
+}
+pub struct CanvasWidget<S> {
+    pub shape: S
+    pub bounds: Bounds = Bounds {}
+    pub marker: Marker = .Braille
+    pub style: Style = Style {}
+}
+impl<S: Shape> Widget for CanvasWidget<S> {
+    fn draw(w: Self, area: Rect, mut b: Buffer) {
+        let r = area.intersection(b.area)
+        if r.empty() { return }
+        b.paint(r,w.style)
+        let canvas = Canvas.new(r,w.bounds,w.marker)
+        canvas.draw(w.shape,mut b)
+        canvas.finish(mut b)
+    }
+}
+pub struct Points { pub points: Vec<Point>, pub color: Color }
+@derive(Copy)
+pub struct Segment { pub from: Point, pub to: Point, pub color: Color, pub fill: Option<f64> = .None }
+@derive(Copy)
+pub struct Rectangle { pub origin: Point, pub w: f64, pub h: f64, pub color: Color }
+@derive(Copy)
+pub struct Circle { pub center: Point, pub radius: f64, pub color: Color }
+@derive(Copy)
+pub struct WorldMap { pub high: bool = false, pub color: Color = .White }
+impl Shape for Points {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) {
+        for p in shape.points { c.dot(p,shape.color) }
+    }
+}
+impl Shape for Segment {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) {
+        c.segment(shape.from,shape.to,shape.color,shape.fill)
+    }
+}
+impl Shape for Rectangle {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) {
+        c.rectangle(shape.origin,shape.w,shape.h,shape.color)
+    }
+}
+impl Shape for Circle {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) {
+        c.circle(shape.center,shape.radius,shape.color)
+    }
+}
+impl Shape for WorldMap {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) { c.world(shape.high,shape.color) }
+}
+@derive(Copy)
+priv struct MapExample {}
+impl Shape for MapExample {
+    fn paint_shape(shape: Self, mut c: Canvas, mut b: Buffer) {
+        c.draw(WorldMap { high: true },mut b)
+        c.layer(mut b)
+        c.draw(Segment { from: point(0.0,10.0), to: point(10.0,10.0), color: .Blue },mut b)
+        c.draw(Rectangle { origin: point(10.0,20.0), w: 10.0, h: 10.0, color: .Green },mut b)
+        c.draw(Points { color: .Red, points: [point(2.3522,48.8566),point(-122.3321,47.6062),
+            point(-79.3837,43.6511),point(32.8597,39.9334)] },mut b)
+    }
+}
+priv fn example_canvas(mut b: Buffer) {
+    let a = body(mut b,"Canvas Widget")
+    let bounds = Bounds { left: -180.0, right: 180.0, bottom: -90.0, top: 90.0 }
+    CanvasWidget { bounds, shape: MapExample {} }.draw(a,mut b)
+}
+test "a canvas scene can be composed inside another widget" {
+    let a = rect(0,0,7,5)
+    let f = Terminal {}.frame(a)
+    let shape = Circle { center: point(0.5,0.5), radius: 0.5, color: .Cyan }
+    let content = CanvasWidget { shape, marker: .Custom(42) }
+    f.render_widget(Bordered { block: Block {}, content },a)
+    assert f.buffer.cells[3].symbol == "─"
+    assert f.buffer.cells[10].symbol == "*"
+    assert f.buffer.cells[15].style.fg == .Cyan
+}
+test "line clipping and half-block color composition" {
+    let a = rect(0,0,4,1)
+    let b = Buffer.new(a)
+    let c = Canvas.new(a,Bounds {},.HalfBlock)
+    c.segment(point(-0.2,0.0),point(1.5,0.0),.Blue,.None)
+    c.dot(point(0.0,1.0),.Red)
+    c.finish(mut b)
+    assert b.plain() == "▀▄▄▄\n"
+    assert b.cells[0].style.bg == .Blue
+}

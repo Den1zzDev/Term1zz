@@ -1,0 +1,142 @@
+namespace batatui
+
+priv fn equal_areas(r: Rect, dir: Direction, c: Constraint, n: u64) -> Vec<Rect> {
+    let cs: Vec<Constraint> = []
+    for _ in 0..n { cs.push(c) }
+    split(r,dir,move cs,0)
+}
+priv fn swatch_title(mut b: Buffer,r: Rect,title: str) -> Rect {
+    let block = Block { title: title.clone(),title_alignment: .Center,borders: TOP,border_style: fg(.DarkGray),
+        title_style: Style { fg: .Reset,bg: .Reset,remove: 511 } }
+    block.render(r,mut b)
+    block.inner(r)
+}
+priv fn indexed_swatch(mut b: Buffer,r: Rect,i: u64) {
+    let c = Color.Indexed(i.to_u8())
+    let bg = if i == 0 { Color.DarkGray } else if i < 16 || i >= 244 { Color.Black }
+        else if i >= 232 { Color.Gray } else { Color.Reset }
+    let label = if i < 16 { two(i) } else if i < 100 { "0$i" } else { "$i" }
+    let mark = if i >= 16 && i < 232 { "." } else { "██" }
+    let tail = if i < 16 { "" } else if i < 232 { "███" } else { "███████" }
+    rich([span(label,Style { fg: c,bg }),span(mark,Style { fg: c,bg: c }),span(tail,mods(REVERSED))]).render(r,mut b)
+}
+priv fn color_explorer(mut b: Buffer) {
+    let a = split(b.area,.Vertical,[.Length(30),.Length(17),.Length(2)],0)
+    let named: Vec<Color> = [.Black,.Red,.Green,.Yellow,.Blue,.Magenta,.Cyan,.Gray,.DarkGray,.LightRed,.LightGreen,.LightYellow,.LightBlue,.LightMagenta,.LightCyan,.White]
+    let base: Vec<Color> = [.Reset,.Black,.DarkGray,.Gray,.White]
+    let rows = equal_areas(a[0],.Vertical,.Length(3),10)
+    for i in 0..10 {
+        let c = base[i%5]
+        let title = if i < 5 { "Foreground colors on ${c.name()} background" } else { "Background colors with ${c.name()} foreground" }
+        let r = swatch_title(mut b,rows[i],title)
+        let index: u64 = 0
+        for row_area in equal_areas(r,.Vertical,.Length(1),2) {
+            for col in equal_areas(row_area,.Horizontal,.Ratio(1,8),8) {
+                let other = named[index]
+                let st = if i < 5 { Style { fg: other,bg: c } } else { Style { fg: c,bg: other } }
+                b.paint(col,st)
+                put(mut b,col,other.name())
+                index += 1
+            }
+        }
+    }
+    let inner = swatch_title(mut b,a[1],"Indexed colors")
+    let tiles = split(inner,.Vertical,[.Length(1),.Length(1),.Min(6),.Length(1),.Min(6),.Length(1)],0)
+    let index: u64 = 0
+    for col in equal_areas(tiles[0],.Horizontal,.Length(5),16) { indexed_swatch(mut b,col,index); index += 1 }
+    for tile in [tiles[2],tiles[4]] {
+        for group in equal_areas(tile,.Horizontal,.Length(27),3) {
+            for row_area in equal_areas(group,.Vertical,.Length(1),6) {
+                for col in equal_areas(row_area,.Horizontal,.Min(4),6) { indexed_swatch(mut b,col,index); index += 1 }
+            }
+        }
+    }
+    for row_area in equal_areas(a[2],.Vertical,.Length(1),2) {
+        for col in equal_areas(row_area,.Horizontal,.Length(6),12) { indexed_swatch(mut b,col,index); index += 1 }
+    }
+}
+
+// Björn Ottosson's OKHSV gamut cusp and Oklab to linear sRGB transforms.
+priv fn linear_rgb(light: f32,a: f32,b: f32) -> (f32,f32,f32) {
+    let l = light+0.3963377774*a+0.2158037573*b
+    let m = light-0.1055613458*a-0.0638541728*b
+    let s = light-0.0894841775*a-1.2914855480*b
+    l = l*l*l
+    m = m*m*m
+    s = s*s*s
+    (4.0767416621*l-3.3077115913*m+0.2309699292*s,
+        -1.2684380046*l+2.6097574011*m-0.3413193965*s,
+        -0.0041960863*l-0.7034186147*m+1.7076147010*s)
+}
+priv fn saturation(a: f32,b: f32) -> f32 {
+    let (x,wl,wm,ws): (f32,f32,f32,f32) = if -1.88170328*a-0.80936493*b > 1.0 {
+        (1.19086277+1.76576728*a+0.59662641*b+0.75515197*(a*a)+0.56771245*a*b,4.0767416621,-3.3077115913,0.2309699292)
+    } else if 1.81444104*a-1.19445276*b > 1.0 {
+        (0.73956515-0.45954404*a+0.08285427*b+0.12541070*(a*a)+0.14503204*a*b,-1.2684380046,2.6097574011,-0.3413193965)
+    } else {
+        (1.35733652-0.00915799*a-1.15130210*b-0.50559606*(a*a)+0.00692167*a*b,-0.0041960863,-0.7034186147,1.7076147010)
+    }
+    let kl = 0.3963377774*a+0.2158037573*b
+    let km = -0.1055613458*a-0.0638541728*b
+    let ks = -0.0894841775*a-1.2914855480*b
+    let l = 1.0+x*kl
+    let m = 1.0+x*km
+    let s = 1.0+x*ks
+    let v = wl*(l*l*l)+wm*(m*m*m)+ws*(s*s*s)
+    let d = wl*(3.0*kl*(l*l))+wm*(3.0*km*(m*m))+ws*(3.0*ks*(s*s))
+    let dd = wl*(6.0*(kl*kl)*l)+wm*(6.0*(km*km)*m)+ws*(6.0*(ks*ks)*s)
+    x-v*d/(d*d-0.5*v*dd)
+}
+priv fn inverse_toe(x: f32) -> f32 { (x*x+0.206*x)/(1.206/1.03*(x+0.03)) }
+priv fn srgb(x: f32) -> u8 {
+    let v = if x <= 0.0031308 { 12.92*x } else { 1.055*x.pow(1.0/2.4)-0.055 }
+    (std.num.clamp(v,0.0,1.0)*255.0).round().to_u8()
+}
+priv fn colors_rgb(mut b: Buffer,t: u64,fps: u64) {
+    let a = b.area
+    let top = split(a.row(0),.Horizontal,[.Min(0),.Length(8)],0)
+    b.label(top[0],"colors_rgb example. Press q to quit",.Center,Style {})
+    if fps != 0 { put(mut b,top[1],"${tenths(fps)} fps") }
+    rgb_swatch(mut b,rect(0,1,a.w,sub(a.h,1)),t)
+}
+@derive(Copy)
+priv struct Hue { u: f32, v: f32, lv: f32, cv: f32, scale: f32 }
+priv fn hue(degrees: f32) -> Hue {
+    let angle = degrees*0.017453292519943295
+    // Round the trigonometric results once before the f32 gamut calculation.
+    let u = angle.to_f64().cos().to_f32()
+    let v = angle.to_f64().sin().to_f32()
+    let sat = saturation(u,v)
+    let (r,g,blue) = linear_rgb(1.0,sat*u,sat*v)
+    let peak = std.num.max(r,std.num.max(g,blue))
+    let cusp = (1.0/peak).cbrt()
+    let s = cusp*sat/cusp
+    let slope = cusp*sat/(1.0-cusp)
+    let k = 1.0-0.5/s
+    let lv = 1.0-0.5/(0.5+slope-slope*k)
+    let cv = slope*0.5/(0.5+slope-slope*k)
+    let lt = inverse_toe(lv)
+    let ct = cv*lt/lv
+    let (rr,gg,bb) = linear_rgb(lt,u*ct,v*ct)
+    let scale = (1.0/std.num.max(rr,std.num.max(gg,bb))).cbrt()
+    Hue { u,v,lv,cv,scale }
+}
+priv fn hue_value(h: Hue,value: f32) -> Color {
+    let ll = inverse_toe(value*h.lv)
+    let cc = value*h.cv*ll/(value*h.lv)*h.scale
+    let (red,green,cyan) = linear_rgb(ll*h.scale,cc*h.u,cc*h.v)
+    Color.Rgb(srgb(red),srgb(green),srgb(cyan))
+}
+priv fn rgb_swatch(mut b: Buffer,a: Rect,t: u64) {
+    let h = a.h*2
+    for x in 0..a.w {
+        let color = hue(((x+t)%a.w).to_f32()*360.0/a.w.to_f32())
+        let upper = Color.Reset
+        for y in 0..h {
+            let value = (h-y).to_f32()/h.to_f32()
+            let c = hue_value(color,value)
+            if y%2 == 0 { upper = c }
+            else { b.set(a.x+x,a.y+y/2,"▀",Style { fg: upper,bg: c }) }
+        }
+    }
+}
