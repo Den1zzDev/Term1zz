@@ -82,7 +82,6 @@ pub struct Item {
     pub category: Category
     pub packages: PackageMap = PackageMap {}
     pub fallback_repo: str = ""
-    pub binary_name: str = ""
     pub stow_package: str = ""
     pub custom_script: str = ""
     pub custom_script_fallback: bool = false
@@ -111,7 +110,6 @@ pub fn catalog_items() -> Vec<Item> {
             description: "Interactive command-line shell with autosuggestions and syntax highlighting"
             category: .Shells
             packages: PackageMap { xbps: "fish-shell", ..PackageMap.all("fish") }
-            binary_name: "fish"
             stow_package: "fish"
             default_selected: true
             post_install_notes: "Pre-configured with completions, aliases, yazi cd wrapper, and theme integration."
@@ -123,7 +121,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Shells
             packages: PackageMap.all("starship")
             fallback_repo: "starship/starship"
-            binary_name: "starship"
             stow_package: "starship"
             default_selected: true
         }
@@ -132,7 +129,7 @@ pub fn catalog_items() -> Vec<Item> {
             name: "Fisher Plugins (Fish)"
             description: "Plugin manager for Fish installing fzf.fish and autopair"
             category: .Shells
-            custom_script: "if command -v fish >/dev/null 2>&1; then fish -c 'curl -sL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source && fisher install jorgebucaran/fisher PatrickF1/fzf.fish jorgebucaran/autopair' || true; fi"
+            custom_script: "if command -v fish >/dev/null 2>&1; then fish -c 'curl -fsSL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source && fisher install jorgebucaran/fisher PatrickF1/fzf.fish jorgebucaran/autopair'; fi"
             default_selected: true
             post_install_notes: "Bootstraps Fisher and recommended plugins directly inside Fish."
         }
@@ -142,7 +139,6 @@ pub fn catalog_items() -> Vec<Item> {
             description: "Powerful shell with extensive customization and plugin support"
             category: .Shells
             packages: PackageMap.all("zsh")
-            binary_name: "zsh"
             stow_package: "zsh"
             default_selected: false
         }
@@ -153,7 +149,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Shells
             packages: PackageMap { moss: "nushell", pacman: "nushell", dnf: "nushell", apk: "nushell", brew: "nushell" }
             fallback_repo: "nushell/nushell"
-            binary_name: "nu"
             stow_package: "nushell"
             default_selected: false
         }
@@ -166,7 +161,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Multiplex
             packages: PackageMap { moss: "zellij", pacman: "zellij", dnf: "zellij", apk: "zellij", xbps: "zellij", brew: "zellij" }
             fallback_repo: "zellij-org/zellij"
-            binary_name: "zellij"
             stow_package: "zellij"
             default_selected: true
             post_install_notes: "Configured with Alt-key navigation and custom layouts."
@@ -177,7 +171,6 @@ pub fn catalog_items() -> Vec<Item> {
             description: "Terminal multiplexer with session persistence and detachment"
             category: .Multiplex
             packages: PackageMap.all("tmux")
-            binary_name: "tmux"
             default_selected: false
         }
         Item {
@@ -187,7 +180,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Multiplex
             packages: PackageMap { pacman: "sesh", brew: "sesh" }
             fallback_repo: "joshmedeski/sesh"
-            binary_name: "sesh"
             default_selected: false
         }
 
@@ -199,7 +191,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("eza")
             fallback_repo: "eza-community/eza"
-            binary_name: "eza"
             default_selected: true
         }
         Item {
@@ -209,7 +200,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("bat")
             fallback_repo: "sharkdp/bat"
-            binary_name: "bat"
             default_selected: true
         }
         Item {
@@ -219,7 +209,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { dnf: "fd-find", apt: "fd-find", ..PackageMap.all("fd") }
             fallback_repo: "sharkdp/fd"
-            binary_name: "fd"
             default_selected: true
         }
         Item {
@@ -229,7 +218,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("ripgrep")
             fallback_repo: "BurntSushi/ripgrep"
-            binary_name: "rg"
             default_selected: true
         }
         Item {
@@ -239,7 +227,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("zoxide")
             fallback_repo: "ajeetdsouza/zoxide"
-            binary_name: "zoxide"
             default_selected: true
         }
         Item {
@@ -249,7 +236,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("fzf")
             fallback_repo: "junegunn/fzf"
-            binary_name: "fzf"
             default_selected: true
         }
         Item {
@@ -259,7 +245,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { moss: "dust", pacman: "dust", dnf: "dust", apk: "dust", zypper: "dust", xbps: "dust", brew: "dust" }
             fallback_repo: "bootandy/dust"
-            binary_name: "dust"
             default_selected: true
         }
         Item {
@@ -269,7 +254,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("btop")
             fallback_repo: "aristocratos/btop"
-            binary_name: "btop"
             default_selected: true
         }
         Item {
@@ -279,7 +263,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { moss: "yazi", pacman: "yazi", dnf: "yazi", apk: "yazi", brew: "yazi" }
             fallback_repo: "sxyazi/yazi"
-            binary_name: "yazi"
             default_selected: true
         }
         Item {
@@ -289,7 +272,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap.all("jq")
             fallback_repo: "jqlang/jq"
-            binary_name: "jq"
             default_selected: true
         }
         Item {
@@ -299,7 +281,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { pacman: "go-yq", dnf: "yq", apk: "yq", zypper: "yq", xbps: "yq", brew: "yq" }
             fallback_repo: "mikefarah/yq"
-            binary_name: "yq"
             default_selected: false
         }
         Item {
@@ -309,7 +290,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { pacman: "sd", dnf: "sd", apk: "sd", zypper: "sd", xbps: "sd", brew: "sd" }
             fallback_repo: "chmln/sd"
-            binary_name: "sd"
             default_selected: false
         }
         Item {
@@ -319,7 +299,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { pacman: "procs", dnf: "procs", apk: "procs", xbps: "procs", brew: "procs" }
             fallback_repo: "dalance/procs"
-            binary_name: "procs"
             default_selected: false
         }
         Item {
@@ -329,7 +308,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { pacman: "tokei", dnf: "tokei", apt: "tokei", apk: "tokei", xbps: "tokei", brew: "tokei" }
             fallback_repo: "XAMPPRocky/tokei"
-            binary_name: "tokei"
             default_selected: false
         }
         Item {
@@ -339,7 +317,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { pacman: "tealdeer", dnf: "tealdeer", apt: "tealdeer", apk: "tealdeer", xbps: "tealdeer", brew: "tealdeer" }
             fallback_repo: "tealdeer-rs/tealdeer"
-            binary_name: "tldr"
             default_selected: false
         }
         Item {
@@ -349,7 +326,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Coreutils
             packages: PackageMap { moss: "hyperfine", pacman: "hyperfine", dnf: "hyperfine", apt: "hyperfine", apk: "hyperfine", zypper: "hyperfine", xbps: "hyperfine", brew: "hyperfine" }
             fallback_repo: "sharkdp/hyperfine"
-            binary_name: "hyperfine"
             default_selected: false
         }
 
@@ -361,7 +337,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap.all("micro")
             fallback_repo: "zyedidia/micro"
-            binary_name: "micro"
             stow_package: "micro"
             default_selected: true
         }
@@ -372,7 +347,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { moss: "gitui", pacman: "gitui", dnf: "gitui", apk: "gitui", xbps: "gitui", brew: "gitui" }
             fallback_repo: "extrawurst/gitui"
-            binary_name: "gitui"
             default_selected: true
         }
         Item {
@@ -382,7 +356,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { moss: "lazygit", pacman: "lazygit", dnf: "lazygit", apt: "lazygit", zypper: "lazygit", brew: "lazygit" }
             fallback_repo: "jesseduffield/lazygit"
-            binary_name: "lazygit"
             default_selected: false
         }
         Item {
@@ -392,7 +365,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { moss: "git-delta", pacman: "git-delta", dnf: "git-delta", apt: "git-delta", apk: "delta", zypper: "git-delta", xbps: "delta", brew: "git-delta" }
             fallback_repo: "dandavison/delta"
-            binary_name: "delta"
             default_selected: true
         }
         Item {
@@ -402,7 +374,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { xbps: "neovim", ..PackageMap.all("neovim") }
             fallback_repo: "neovim/neovim"
-            binary_name: "nvim"
             default_selected: false
         }
         Item {
@@ -412,7 +383,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { moss: "helix", pacman: "helix", dnf: "helix", apk: "helix", zypper: "helix", xbps: "helix", brew: "helix" }
             fallback_repo: "helix-editor/helix"
-            binary_name: "hx"
             default_selected: false
         }
         Item {
@@ -422,7 +392,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .EditorsGit
             packages: PackageMap { pacman: "difftastic", dnf: "difftastic", apk: "difftastic", xbps: "difftastic", brew: "difftastic" }
             fallback_repo: "Wilfred/difftastic"
-            binary_name: "difft"
             default_selected: false
         }
 
@@ -434,7 +403,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Terminals
             packages: PackageMap { moss: "ghostty", pacman: "ghostty", brew: "--cask ghostty" }
             fallback_repo: "ghostty-org/ghostty"
-            binary_name: "ghostty"
             stow_package: "ghostty"
             default_selected: true
         }
@@ -445,7 +413,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Terminals
             packages: PackageMap { brew: "--cask kitty", ..PackageMap.all("kitty") }
             fallback_repo: "kovidgoyal/kitty"
-            binary_name: "kitty"
             default_selected: false
         }
         Item {
@@ -455,7 +422,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Terminals
             packages: PackageMap { brew: "--cask alacritty", ..PackageMap.all("alacritty") }
             fallback_repo: "alacritty/alacritty"
-            binary_name: "alacritty"
             default_selected: false
         }
         Item {
@@ -465,7 +431,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Terminals
             packages: PackageMap { pacman: "wezterm", apk: "wezterm", xbps: "wezterm", brew: "--cask wezterm" }
             fallback_repo: "wezterm/wezterm"
-            binary_name: "wezterm"
             default_selected: false
         }
         Item {
@@ -479,7 +444,7 @@ pub fn catalog_items() -> Vec<Item> {
                 apt: "fonts-jetbrains-mono"
                 brew: "--cask font-jetbrains-mono-nerd-font"
             }
-            custom_script: r#"if [ "$(uname)" = "Darwin" ]; then FONT_DIR="$HOME/Library/Fonts"; else FONT_DIR="$HOME/.local/share/fonts/JetBrainsMono"; fi; mkdir -p "$FONT_DIR"; if [ ! -f "$FONT_DIR/JetBrainsMonoNerdFont-Regular.ttf" ]; then TMP_F="$(mktemp -d 2>/dev/null || mktemp -d -t font)"; curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz -o "$TMP_F/font.tar.xz" && tar -xf "$TMP_F/font.tar.xz" -C "$FONT_DIR" 2>/dev/null || true; rm -rf "$TMP_F"; if command -v fc-cache >/dev/null 2>&1; then fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || true; fi; fi"#
+            custom_script: r#"if [ "$(uname)" = "Darwin" ]; then FONT_DIR="$HOME/Library/Fonts"; else FONT_DIR="$HOME/.local/share/fonts/JetBrainsMono"; fi; mkdir -p "$FONT_DIR"; if [ ! -f "$FONT_DIR/JetBrainsMonoNerdFont-Regular.ttf" ]; then TMP_F="$(mktemp -d 2>/dev/null || mktemp -d -t font)"; trap 'rm -rf "$TMP_F"' EXIT; curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz -o "$TMP_F/font.tar.xz" && tar -xf "$TMP_F/font.tar.xz" -C "$FONT_DIR"; if command -v fc-cache >/dev/null 2>&1; then fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || true; fi; fi"#
             custom_script_fallback: true
             default_selected: true
             post_install_notes: "Installs into user font directory and refreshes cache."
@@ -531,7 +496,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap.all("fastfetch")
             fallback_repo: "fastfetch-cli/fastfetch"
-            binary_name: "fastfetch"
             stow_package: "fastfetch"
             default_selected: true
         }
@@ -542,7 +506,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { pacman: "navi", brew: "navi" }
             fallback_repo: "denisidoro/navi"
-            binary_name: "navi"
             stow_package: "navi"
             default_selected: false
         }
@@ -553,7 +516,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { moss: "atuin", pacman: "atuin", dnf: "atuin", apk: "atuin", brew: "atuin" }
             fallback_repo: "atuinsh/atuin"
-            binary_name: "atuin"
             default_selected: false
         }
         Item {
@@ -563,7 +525,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { pacman: "xh", apk: "xh", brew: "xh" }
             fallback_repo: "ducaale/xh"
-            binary_name: "xh"
             default_selected: false
         }
         Item {
@@ -573,7 +534,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { moss: "just", pacman: "just", dnf: "just", apt: "just", apk: "just", zypper: "just", xbps: "just", brew: "just" }
             fallback_repo: "casey/just"
-            binary_name: "just"
             default_selected: false
         }
         Item {
@@ -583,7 +543,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { moss: "mise", pacman: "mise", dnf: "mise", apk: "mise", brew: "mise" }
             fallback_repo: "jdx/mise"
-            binary_name: "mise"
             default_selected: false
         }
         Item {
@@ -593,7 +552,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap.all("direnv")
             fallback_repo: "direnv/direnv"
-            binary_name: "direnv"
             default_selected: false
         }
         Item {
@@ -603,7 +561,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { pacman: "bottom", dnf: "bottom", apk: "bottom", xbps: "bottom", brew: "bottom" }
             fallback_repo: "ClementTsang/bottom"
-            binary_name: "btm"
             default_selected: false
         }
         Item {
@@ -613,7 +570,6 @@ pub fn catalog_items() -> Vec<Item> {
             category: .Utils
             packages: PackageMap { pacman: "glow", dnf: "glow", apk: "glow", zypper: "glow", xbps: "glow", brew: "glow" }
             fallback_repo: "charmbracelet/glow"
-            binary_name: "glow"
             default_selected: false
         }
     ]

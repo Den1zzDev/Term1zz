@@ -11,12 +11,12 @@ Options:
   -d, --dry-run         Preview actions without modifying system state
   -b, --batch           Run in batch mode without interactive TUI
   -s, --dotfiles-dir D  Path to dotfiles directory (alias: --stow-dir)
-  -t, --theme NAME      Suite theme: catppuccin, everforest, tokyonight, or blood
+  -t, --theme NAME      Suite dotfiles theme: catppuccin, everforest, tokyonight, or blood
       --overwrite       Backup and replace existing dotfiles (default: keep existing)
       --status          Show status of Term1zz-managed dotfiles (LINKED / MISSING / MODIFIED)
       --unlink          Remove only unmodified Term1zz symlinks recorded in state.tsv
       --restore DIR     Restore backed-up dotfiles from a backup directory's manifest.tsv
-      --blood           Use the Blood crimson TUI palette
+      --blood           Use the Blood crimson TUI palette (palette only; use --theme blood for dotfiles)
       --plain [W H]     Render a headless plain-text frame (optionally with CAT CURSOR STATE)
       --ansi [W H]      Render a headless ANSI-colored frame (optionally with CAT CURSOR STATE)
   -v, --version         Display Term1zz version
@@ -25,9 +25,9 @@ Options:
 
 priv fn find_stow_dir(custom: str, home: str) -> str needs { std.sys.Fs } {
     if !custom.is_empty() {
-        return custom.clone()
+        return std.sys.Fs.resolve(custom) catch { std.sys.IoError { .. } => std.path.normalize(custom) }
     }
-    let candidates: Vec<str> = [
+    let candidates = [
         "./dotfiles",
         "./stow",
         std.path.join(home, ".local/share/Term1zz/dotfiles"),
@@ -47,24 +47,6 @@ priv fn find_stow_dir(custom: str, home: str) -> str needs { std.sys.Fs } {
     "./dotfiles"
 }
 
-priv fn build_stow_cache(cfg_mgr: ConfigManager, items: Vec<Item>) -> Map<str, Vec<PlanItem>> needs { std.sys.Fs } {
-    let cache: Map<str, Vec<PlanItem>> = Map.new()
-    let seen: Set<str> = Set.new()
-    for it in items {
-        if it.has_config() {
-            let pkg = it.stow_package.clone()
-            if !seen.contains(pkg) {
-                let _ = seen.insert(pkg.clone())
-                let planned = cfg_mgr.plan_package(pkg) catch {
-                    std.sys.IoError { .. } => []
-                }
-                cache.insert(pkg, planned)
-            }
-        }
-    }
-    cache
-}
-
 priv fn parse_u64_arg(args: Vec<str>, idx: u64, fallback: u64) -> u64 {
     if idx < args.len() {
         std.num.parse_u64(args[idx]) ?? fallback
@@ -81,37 +63,68 @@ priv fn normalize_theme(raw: str) -> str {
     if t.starts_with("theme-") { t } else { "theme-${t}" }
 }
 
-priv fn run_batch(d: DistroInfo, cfg_mgr: ConfigManager, dry_run: bool, active_theme: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out("Term1zz (Blood + Batatui) v${VERSION} (Batch Mode)\n")?
-    std.sys.Stdio.write_out("${d.format_summary()}\n")?
-
-    let selections: Vec<Selection> = []
-    for it in catalog_items() {
-        let is_selected = if it.category == .Themes && !active_theme.is_empty() {
-            it.id == active_theme
-        } else {
-            it.default_selected
-        }
-        if is_selected {
-            let mode: InstallMode = if it.has_config() { .Both } else { .PackageOnly }
-            selections.push(Selection { item: it.clone(), mode: mode })
+priv fn is_valid_theme_id(items: Vec<Item>, theme_id: str) -> bool {
+    for it in items {
+        if it.category == .Themes && it.id == theme_id {
+            return true
         }
     }
+    false
+}
 
-    let plan = build_plan(d, cfg_mgr, selections, dry_run)
-    let logs: Vec<str> = []
-    plan.execute(cfg_mgr, mut logs)?
+priv fn emit_out(text: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Write failed: ${path}")
+            return false
+        }
+    }
+    true
+}
+
+priv fn emit_logs(logs: Vec<str>) -> bool needs { std.sys.Stdio } {
     for line in logs {
-        std.sys.Stdio.write_out("${line}\n")?
+        if !emit_out("${line}\n") {
+            return false
+        }
     }
+    true
+}
+
+priv fn run_batch(d: DistroInfo, cfg_mgr: ConfigManager, run_mode: RunMode, active_theme: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    if !emit_out("Term1zz (Blood + Batatui) v${VERSION} (Batch Mode)\n") { return 1 }
+    if !emit_out("${d.format_summary()}\n") { return 1 }
+
+    let selections = default_selections(catalog_items(), active_theme)
+    let plan = build_plan(d, cfg_mgr, selections, run_mode)
+    let logs = []
+    let failed = false
+    plan.execute(cfg_mgr, mut logs) catch {
+        std.sys.IoError { path, .. } => {
+            failed = true
+            let _ = emit_logs(logs)
+            std.sys.Stdio.eprintln("Batch execution failed: ${path}")
+        }
+    }
+    if failed { return 1 }
+    if !emit_logs(logs) { return 1 }
+    0
+}
+
+priv fn require_flag_value(args: Vec<str>, idx: u64, flag: str) -> Option<str> needs { std.sys.Stdio } {
+    if idx + 1 >= args.len() {
+        std.sys.Stdio.eprintln("Missing value for ${flag}")
+        return .None
+    }
+    .Some(args[idx + 1].clone())
 }
 
 priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
     let args = std.os.args()
-    let dry_run = false
+    let run_mode: RunMode = .Apply
     let batch = false
     let blood_ui = false
-    let keep_existing = true
+    let conflict: ConflictPolicy = .KeepExisting
     let show_status = false
     let do_unlink = false
     let restore_dir = ""
@@ -121,15 +134,15 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
     let ansi_mode = false
     let show_version = false
     let show_help = false
-    let pos: Vec<str> = []
+    let pos = []
 
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
         match a {
-            "-d" | "--dry-run" => { dry_run = true }
+            "-d" | "--dry-run" => { run_mode = .DryRun }
             "-b" | "--batch" => { batch = true }
-            "--overwrite" => { keep_existing = false }
+            "--overwrite" => { conflict = .BackupAndReplace }
             "--status" => { show_status = true }
             "--unlink" => { do_unlink = true }
             "--blood" => { blood_ui = true }
@@ -138,22 +151,19 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
             "-v" | "--version" => { show_version = true }
             "-h" | "--help" => { show_help = true }
             "-s" | "--dotfiles-dir" | "--stow-dir" => {
-                if i + 1 < args.len() {
-                    i += 1
-                    stow_override = args[i].clone()
-                }
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                stow_override = val
             }
             "--restore" => {
-                if i + 1 < args.len() {
-                    i += 1
-                    restore_dir = args[i].clone()
-                }
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                restore_dir = val
             }
             "-t" | "--theme" => {
-                if i + 1 < args.len() {
-                    i += 1
-                    theme_flag = args[i].clone()
-                }
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                theme_flag = val
             }
             _ => {
                 if a.starts_with("--theme=") {
@@ -162,6 +172,9 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
                     stow_override = a[15..a.len()].clone()
                 } else if a.starts_with("--stow-dir=") {
                     stow_override = a[11..a.len()].clone()
+                } else if a.starts_with("-") {
+                    std.sys.Stdio.eprintln("Unknown option: ${a}")
+                    return 1
                 } else {
                     pos.push(a.clone())
                 }
@@ -171,40 +184,49 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
     }
 
     if show_help {
-        std.sys.Stdio.write_out(HELP) ?? ()
-        return 0
+        return if emit_out(HELP) { 0 } else { 1 }
     }
     if show_version {
-        std.sys.Stdio.write_out("Term1zz (Blood + Batatui) v${VERSION}\n") ?? ()
-        return 0
+        return if emit_out("Term1zz (Blood + Batatui) v${VERSION}\n") { 0 } else { 1 }
+    }
+
+    let items = catalog_items()
+    let theme = normalize_theme(theme_flag)
+    if !theme.is_empty() && !is_valid_theme_id(items, theme) {
+        std.sys.Stdio.eprintln("Unknown theme: ${theme_flag} (expected catppuccin, everforest, tokyonight, or blood)")
+        return 1
     }
 
     let d = detect_distro()
     let stow_dir = find_stow_dir(stow_override, d.home_dir)
-    let cfg_mgr = ConfigManager.new(stow_dir, d.home_dir, dry_run, std.sys.Clock.wall())
-    cfg_mgr.keep_existing = keep_existing
-    let theme = normalize_theme(theme_flag)
+    let cfg_mgr = ConfigManager.new(stow_dir, d.home_dir, run_mode, std.sys.Clock.wall())
+    cfg_mgr.conflict = conflict
 
     if !restore_dir.is_empty() {
-        let restored = restore_backup(restore_dir, dry_run) catch {
+        let restored = restore_backup(restore_dir, cfg_mgr.state_file, run_mode) catch {
             std.sys.IoError { path, .. } => {
                 std.sys.Stdio.eprintln("Restore failed: ${path}")
                 return 1
             }
         }
-        let mode_lbl = if dry_run { "[DRY RUN] Would restore" } else { "Restored" }
-        std.sys.Stdio.write_out("${mode_lbl} ${restored} file(s) from ${restore_dir}.\n") ?? ()
-        return 0
+        let mode_lbl = if run_mode == .DryRun { "[DRY RUN] Would restore" } else { "Restored" }
+        return if emit_out("${mode_lbl} ${restored} file(s) from ${restore_dir}.\n") { 0 } else { 1 }
     }
 
     if show_status {
-        let entries = cfg_mgr.status()
+        let entries = cfg_mgr.status() catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Status failed: ${path}")
+                return 1
+            }
+        }
         if entries.is_empty() {
-            std.sys.Stdio.write_out("No managed Term1zz dotfiles recorded in ${cfg_mgr.state_file}.\n") ?? ()
-            return 0
+            return if emit_out("No managed Term1zz dotfiles recorded in ${cfg_mgr.state_file}.\n") { 0 } else { 1 }
         }
         for e in entries {
-            std.sys.Stdio.write_out("${e.status.as_str()}\t${e.target_path} -> ${e.source_path}\n") ?? ()
+            if !emit_out("${e.status.as_str()}\t${e.target_path} -> ${e.source_path}\n") {
+                return 1
+            }
         }
         return 0
     }
@@ -216,28 +238,28 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
                 return 1
             }
         }
-        let mode_lbl = if dry_run { "[DRY RUN] Would remove" } else { "Removed" }
-        std.sys.Stdio.write_out("${mode_lbl} ${removed} Term1zz symlink(s); preserved ${kept} user-modified path(s).\n") ?? ()
-        return 0
+        let mode_lbl = if run_mode == .DryRun { "[DRY RUN] Would remove" } else { "Removed" }
+        return if emit_out("${mode_lbl} ${removed} Term1zz symlink(s); preserved ${kept} user-modified path(s).\n") { 0 } else { 1 }
     }
 
     if batch {
-        run_batch(d, cfg_mgr, dry_run, theme) catch {
-            std.sys.IoError { path, .. } => {
-                std.sys.Stdio.eprintln("Batch execution failed: ${path}")
-                return 1
-            }
-        }
-        return 0
+        return run_batch(d, cfg_mgr, run_mode, theme)
     }
 
+    let pkg_names = []
+    for it in items {
+        if it.has_config() {
+            pkg_names.push(it.stow_package.clone())
+        }
+    }
+    let cache_warnings = []
+    let stow_cache = cache_config_packages(cfg_mgr, pkg_names, mut cache_warnings)
     let opts = AppOptions {
-        run_mode: if dry_run { .DryRun } else { .Apply }
-        conflict: if keep_existing { .KeepExisting } else { .BackupAndReplace }
+        run_mode: run_mode
+        conflict: conflict
         blood_ui: blood_ui
     }
-    let app = Term1zzApp.new(d, cfg_mgr.backup_dir, theme, opts, Map.new())
-    app.stow_cache = build_stow_cache(cfg_mgr, app.items)
+    let app = Term1zzApp.new(d, cfg_mgr.backup_dir, theme, opts, stow_cache, cache_warnings)
 
     if plain_mode || ansi_mode || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         let w = parse_u64_arg(pos, 0, 100)
@@ -258,8 +280,7 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
         let f = term.frame(area)
         app.render_to(mut f.buffer)
         let out = if ansi_mode { term.flush(move f) } else { f.buffer.plain() }
-        std.sys.Stdio.write_out(out) ?? ()
-        return 0
+        return if emit_out(out) { 0 } else { 1 }
     }
 
     batatui.run_app(mut app, batatui.Options { tick_ms: 250 }) catch {
@@ -271,16 +292,17 @@ priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
 
     if app.pending_exec {
         if app.plan is .Some(plan) {
-            let logs: Vec<str> = []
+            let logs = []
+            let failed = false
             plan.execute(cfg_mgr, mut logs) catch {
                 std.sys.IoError { path, .. } => {
+                    failed = true
+                    let _ = emit_logs(logs)
                     std.sys.Stdio.eprintln("Execution failed: ${path}")
-                    return 1
                 }
             }
-            for line in logs {
-                std.sys.Stdio.write_out("${line}\n") ?? ()
-            }
+            if failed { return 1 }
+            if !emit_logs(logs) { return 1 }
         }
     }
     0

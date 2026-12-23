@@ -7,18 +7,6 @@ pub enum UiState {
     Finished
 }
 
-@derive(Copy, Eq)
-pub enum RunMode {
-    Apply
-    DryRun
-}
-
-@derive(Copy, Eq)
-pub enum ConflictPolicy {
-    KeepExisting
-    BackupAndReplace
-}
-
 @derive(Copy)
 pub struct AppOptions {
     pub run_mode: RunMode = .Apply
@@ -125,21 +113,21 @@ pub struct Term1zzApp {
     pub selected: Map<str, bool>
     pub modes: Map<str, InstallMode>
     pub stow_cache: Map<str, Vec<PlanItem>>
+    pub cache_warnings: Vec<str> = []
 
     pub active_cat_idx: u64 = 0
     pub cursor: u64 = 0
     pub state: UiState = .Selecting
     pub plan: Option<Plan> = .None
-    pub dry_run: bool = false
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
     pub blood_ui: bool = false
-    pub keep_existing: bool = true
     pub pending_exec: bool = false
-    pub error_msg: str = ""
     pub tick: u64 = 0
 }
 
 priv fn build_category_index(cats: Vec<Category>, items: Vec<Item>) -> Vec<Vec<u64>> {
-    let groups: Vec<Vec<u64>> = Vec.with_capacity(cats.len())
+    let groups = Vec.with_capacity(cats.len())
     for _ in 0..cats.len() {
         groups.push([])
     }
@@ -161,22 +149,22 @@ pub fn Term1zzApp.new(
     preferred_theme: str,
     opts: AppOptions,
     stow_cache: Map<str, Vec<PlanItem>>,
+    cache_warnings: Vec<str>,
 ) -> Term1zzApp {
     let items = catalog_items()
     let cats = all_categories()
     let cat_indices = build_category_index(cats, items)
-    let selected: Map<str, bool> = Map.new()
-    let modes: Map<str, InstallMode> = Map.new()
+    let selected = Map.new()
+    let modes = Map.new()
 
     for it in items {
-        let on = if it.category == .Themes && !preferred_theme.is_empty() {
-            it.id == preferred_theme
-        } else {
-            it.default_selected
-        }
-        selected.insert(it.id.clone(), on)
+        selected.insert(it.id.clone(), false)
         let m: InstallMode = if it.has_config() { .Both } else { .PackageOnly }
         modes.insert(it.id.clone(), m)
+    }
+    for sel in default_selections(items, preferred_theme) {
+        selected.insert(sel.item.id.clone(), true)
+        modes.insert(sel.item.id.clone(), sel.mode)
     }
 
     Term1zzApp {
@@ -188,15 +176,24 @@ pub fn Term1zzApp.new(
         selected: selected
         modes: modes
         stow_cache: stow_cache.clone()
-        dry_run: opts.run_mode == .DryRun
+        cache_warnings: cache_warnings.clone()
+        run_mode: opts.run_mode
+        conflict: opts.conflict
         blood_ui: opts.blood_ui
-        keep_existing: opts.conflict == .KeepExisting
     }
+}
+
+priv fn is_selected(app: Term1zzApp, id: str) -> bool {
+    app.selected.lookup(id) ?? false
+}
+
+priv fn item_mode(app: Term1zzApp, id: str, fallback: InstallMode) -> InstallMode {
+    app.modes.lookup(id) ?? fallback
 }
 
 pub fn Term1zzApp.active_theme_id(app: Term1zzApp) -> str {
     for it in app.items {
-        if it.category == .Themes && (app.selected.lookup(it.id) ?? false) {
+        if it.category == .Themes && is_selected(app, it.id) {
             return it.id.clone()
         }
     }
@@ -225,7 +222,7 @@ pub fn Term1zzApp.current_indices(app: Term1zzApp) -> Vec<u64> {
 pub fn Term1zzApp.selected_count(app: Term1zzApp) -> u64 {
     let n: u64 = 0
     for it in app.items {
-        if app.selected.lookup(it.id) ?? false {
+        if is_selected(app, it.id) {
             n += 1
         }
     }
@@ -233,10 +230,10 @@ pub fn Term1zzApp.selected_count(app: Term1zzApp) -> u64 {
 }
 
 pub fn Term1zzApp.current_selections(app: Term1zzApp) -> Vec<Selection> {
-    let out: Vec<Selection> = []
+    let out = []
     for it in app.items {
-        if app.selected.lookup(it.id) ?? false {
-            let mode = app.modes.lookup(it.id) ?? .PackageOnly
+        if is_selected(app, it.id) {
+            let mode = item_mode(app, it.id, .PackageOnly)
             out.push(Selection { item: it.clone(), mode: mode })
         }
     }
@@ -244,12 +241,16 @@ pub fn Term1zzApp.current_selections(app: Term1zzApp) -> Vec<Selection> {
 }
 
 pub fn Term1zzApp.build_cached_plan(app: Term1zzApp) -> Plan {
-    build_plan_from_cache(
+    let plan = build_plan_from_cache(
         app.distro_info,
         app.stow_cache,
         app.current_selections(),
-        PlanOptions { dry_run: app.dry_run, keep_existing: app.keep_existing },
+        PlanOptions { run_mode: app.run_mode, conflict: app.conflict },
     )
+    for w in app.cache_warnings {
+        plan.warnings.push(w.clone())
+    }
+    plan
 }
 
 priv fn select_exclusive_theme(mut app: Term1zzApp, target_id: str) {
@@ -257,6 +258,20 @@ priv fn select_exclusive_theme(mut app: Term1zzApp, target_id: str) {
         if other.category == .Themes {
             app.selected.insert(other.id.clone(), other.id == target_id)
         }
+    }
+}
+
+priv fn toggle_conflict(c: ConflictPolicy) -> ConflictPolicy {
+    match c {
+        .KeepExisting => .BackupAndReplace
+        .BackupAndReplace => .KeepExisting
+    }
+}
+
+priv fn toggle_run_mode(m: RunMode) -> RunMode {
+    match m {
+        .Apply => .DryRun
+        .DryRun => .Apply
     }
 }
 
@@ -268,21 +283,27 @@ priv fn render_top_bar(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rec
         batatui.span("  ${VERSION}", fg(pal.muted)),
     ]).render(batatui.rect(area.x, area.y, area.w, 1), mut b)
 
-    let esc = if !app.distro_info.escalator.is_empty() {
-        app.distro_info.escalator
+    let esc = if app.distro_info.escalator != .None {
+        app.distro_info.escalator.as_str()
     } else if app.distro_info.is_root {
         "root"
     } else {
         "none"
     }
-    let conflict_word = if app.keep_existing { "keep existing" } else { "backup+replace" }
-    let conflict_style = if app.keep_existing { fg(pal.muted) } else { fg(pal.danger) }
+    let conflict_word = match app.conflict {
+        .KeepExisting => "keep existing"
+        .BackupAndReplace => "backup+replace"
+    }
+    let conflict_style = match app.conflict {
+        .KeepExisting => fg(pal.muted)
+        .BackupAndReplace => fg(pal.danger)
+    }
     let right_spans: Vec<batatui.Span> = [
         batatui.span("${app.distro_info.distro_name}  ${app.distro_info.pm.as_str()}  ${esc}", fg(pal.muted)),
         batatui.span("    ", fg(pal.muted)),
         batatui.span(conflict_word, conflict_style),
     ]
-    if app.dry_run {
+    if app.run_mode == .DryRun {
         right_spans.push(batatui.span("    dry-run", fg(pal.accent)))
     }
     let right_line = batatui.rich(move right_spans)
@@ -297,7 +318,7 @@ priv fn render_tab_strip(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.R
     let x = area.x
     for i in 0..app.categories.len() {
         let cat = app.categories[i]
-        let name = if area.w >= 96 { cat.short_label() } else { cat.short_label() }
+        let name = if area.w >= 134 { cat.label() } else { cat.short_label() }
         let active = i == app.active_cat_idx
         let style = if active { fg_bold(pal.accent) } else { fg(pal.muted) }
         let w = batatui.width(name)
@@ -320,24 +341,16 @@ priv fn pad_right(s: str, width_target: u64) -> str {
 }
 
 priv fn render_item_list(app: Term1zzApp, indices: Vec<u64>, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
-    let list_texts: Vec<batatui.Text> = Vec.with_capacity(indices.len())
+    let list_texts = Vec.with_capacity(indices.len())
     let mode_col_start = batatui.sub(area.w, 6)
     let name_max = batatui.sub(mode_col_start, 6)
     for i in 0..indices.len() {
         let it = app.items[indices[i]]
-        let is_on = app.selected.lookup(it.id) ?? false
-        let mode = app.modes.lookup(it.id) ?? .PackageOnly
+        let is_on = is_selected(app, it.id)
+        let mode = item_mode(app, it.id, .PackageOnly)
         let mark = if is_on { "✓" } else { " " }
         let mark_style = if is_on { fg(pal.accent) } else { fg(pal.muted) }
-        let m_word = if !it.has_config() {
-            "pkg"
-        } else {
-            match mode {
-                .Both => "all"
-                .PackageOnly => "pkg"
-                .ConfigOnly => "cfg"
-            }
-        }
+        let m_word = mode.short_word(it.has_config())
         let is_cur = i == app.cursor
         let name_style = if is_cur { fg_bold(pal.text) } else { fg(pal.text) }
         let name_cell = pad_right(it.name, name_max)
@@ -368,23 +381,17 @@ priv fn render_detail_column(app: Term1zzApp, indices: Vec<u64>, mut b: batatui.
         .None => {
             if !focused.custom_script.is_empty() {
                 "script hook"
-            } else if !focused.stow_package.is_empty() {
+            } else if focused.category == .Themes {
                 "theme files"
+            } else if focused.has_config() {
+                "config only (no ${app.distro_info.pm.as_str()} package)"
             } else {
                 "unavailable for ${app.distro_info.pm.as_str()}"
             }
         }
     }
-    let f_mode = app.modes.lookup(focused.id) ?? .PackageOnly
-    let mode_text = if !focused.has_config() {
-        "package only"
-    } else {
-        match f_mode {
-            .Both => "package and config"
-            .PackageOnly => "package only"
-            .ConfigOnly => "config only"
-        }
-    }
+    let f_mode = item_mode(app, focused.id, .PackageOnly)
+    let mode_text = f_mode.describe(focused.has_config())
     let lines: Vec<batatui.Line> = [
         batatui.rich([batatui.span(focused.name, fg_bold(pal.text))]),
         batatui.rich([batatui.span(focused.description, fg(pal.muted))]),
@@ -412,7 +419,10 @@ priv fn render_detail_column(app: Term1zzApp, indices: Vec<u64>, mut b: batatui.
 priv fn render_footer(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
     let sel_n = app.selected_count()
     let total = app.items.len()
-    let policy_hint = if app.keep_existing { "keep" } else { "overwrite" }
+    let policy_hint = match app.conflict {
+        .KeepExisting => "keep"
+        .BackupAndReplace => "overwrite"
+    }
     batatui.rich([
         batatui.span("${sel_n}/${total} selected", fg(pal.text)),
         batatui.span("   ", fg(pal.muted)),
@@ -485,7 +495,7 @@ priv fn render_reviewing(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.R
         batatui.line(""),
     ]
     if app.plan is .Some(p) {
-        if app.dry_run {
+        if app.run_mode == .DryRun {
             lines.push(batatui.rich([batatui.span("Dry run is on. No packages or files will be changed.", fg(pal.accent))]))
             lines.push(batatui.line(""))
         }
@@ -507,16 +517,16 @@ priv fn render_reviewing(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.R
         if p.configs_to_link.is_empty() {
             lines.push(batatui.rich([batatui.span("configs   ", fg(pal.muted)), batatui.span("none", fg(pal.text))]))
         } else {
-            let (link_n, keep_n, bkp_n, skip_n) = p.config_counts()
+            let c = p.config_counts()
             lines.push(batatui.rich([
                 batatui.span("configs   ", fg(pal.muted)),
-                batatui.span("${link_n} new, ${keep_n} kept, ${bkp_n} backup and replace, ${skip_n} already linked", fg(pal.text)),
+                batatui.span("${c.link} new, ${c.update} updated, ${c.keep} kept, ${c.backup} backup and replace, ${c.skip} already linked", fg(pal.text)),
             ]))
             lines.push(batatui.rich([
                 batatui.span("          ", fg(pal.muted)),
                 batatui.span(std.text.join(p.configs_to_link, ", "), fg(pal.muted)),
             ]))
-            if bkp_n > 0 {
+            if c.backup > 0 {
                 lines.push(batatui.rich([
                     batatui.span("backups   ", fg(pal.muted)),
                     batatui.span("${app.backup_dir}/manifest.tsv", fg(pal.danger)),
@@ -525,7 +535,7 @@ priv fn render_reviewing(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.R
         }
         if !p.custom_scripts.is_empty() {
             lines.push(batatui.line(""))
-            let hook_names: Vec<str> = []
+            let hook_names = []
             for sa in p.custom_scripts {
                 hook_names.push(sa.name.clone())
             }
@@ -548,7 +558,10 @@ priv fn render_reviewing(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.R
     }.render(batatui.rect(x0, y0 + 3, inner_w, batatui.sub(rule_y, y0 + 3)), mut b)
 
     hrule(mut b, x0, rule_y, inner_w, pal.rule)
-    let policy_word = if app.keep_existing { "overwrite" } else { "keep existing" }
+    let policy_word = match app.conflict {
+        .KeepExisting => "keep existing"
+        .BackupAndReplace => "overwrite"
+    }
     batatui.rich([
         batatui.span("y", fg(pal.accent)), batatui.span(" run  ", fg(pal.muted)),
         batatui.span("o", fg(pal.accent)), batatui.span(" ${policy_word}  ", fg(pal.muted)),
@@ -565,9 +578,7 @@ priv fn render_finished(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Re
     render_top_bar(app, mut b, batatui.rect(x0, y0, inner_w, 1), pal)
     hrule(mut b, x0, y0 + 1, inner_w, pal.rule)
 
-    let lines: Vec<batatui.Line> = if !app.error_msg.is_empty() {
-        [batatui.rich([batatui.span("Error: ${app.error_msg}", fg(pal.danger))])]
-    } else if app.dry_run {
+    let lines: Vec<batatui.Line> = if app.run_mode == .DryRun {
         [batatui.rich([batatui.span("Dry run finished. No files or packages were changed.", fg(pal.ok))])]
     } else {
         [
@@ -605,9 +616,12 @@ impl batatui.Application for Term1zzApp {
     fn on_event(mut app: Term1zzApp, event: batatui.Event, _area: batatui.Rect) -> batatui.Action {
         let key = match event {
             .Key(k) => k
-            .Tick => { app.tick += 1; return .Continue }
+            .Tick => {
+                app.tick += 1
+                return .Continue
+            }
             .Resize(_) => { return .Redraw }
-            _ => { return .Continue }
+            .Focus(_) | .Paste(_) | .Mouse { .. } => { return .Continue }
         }
         match app.state {
             .Selecting => {
@@ -641,14 +655,13 @@ impl batatui.Application for Term1zzApp {
                         if app.cursor < indices.len() {
                             let it = app.items[indices[app.cursor]]
                             if it.category == .Themes {
-                                let was_on = app.selected.lookup(it.id) ?? false
-                                if was_on {
+                                if is_selected(app, it.id) {
                                     app.selected.insert(it.id.clone(), false)
                                 } else {
                                     select_exclusive_theme(mut app, it.id)
                                 }
                             } else {
-                                let cur = app.selected.lookup(it.id) ?? false
+                                let cur = is_selected(app, it.id)
                                 app.selected.insert(it.id.clone(), !cur)
                             }
                         }
@@ -660,7 +673,7 @@ impl batatui.Application for Term1zzApp {
                             }
                         } else {
                             let all_on = for idx in indices {
-                                if !(app.selected.lookup(app.items[idx].id) ?? false) {
+                                if !is_selected(app, app.items[idx].id) {
                                     break false
                                 }
                             } else { true }
@@ -673,13 +686,13 @@ impl batatui.Application for Term1zzApp {
                         if app.cursor < indices.len() {
                             let it = app.items[indices[app.cursor]]
                             if it.has_config() {
-                                let cur = app.modes.lookup(it.id) ?? .Both
+                                let cur = item_mode(app, it.id, .Both)
                                 app.modes.insert(it.id.clone(), cur.cycle())
                             }
                         }
                     }
-                    "o" => { app.keep_existing = !app.keep_existing }
-                    "d" => { app.dry_run = !app.dry_run }
+                    "o" => { app.conflict = toggle_conflict(app.conflict) }
+                    "d" => { app.run_mode = toggle_run_mode(app.run_mode) }
                     "\r" | "\n" => {
                         app.plan = .Some(app.build_cached_plan())
                         app.state = .Reviewing
@@ -692,7 +705,7 @@ impl batatui.Application for Term1zzApp {
                 match key {
                     "q" => .Quit
                     "o" => {
-                        app.keep_existing = !app.keep_existing
+                        app.conflict = toggle_conflict(app.conflict)
                         app.plan = .Some(app.build_cached_plan())
                         .Redraw
                     }

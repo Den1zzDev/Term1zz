@@ -27,14 +27,34 @@ pub fn PackageManager.as_str(pm: PackageManager) -> str {
     }
 }
 
+@derive(Copy, Eq)
+pub enum Escalator {
+    None
+    Root
+    Run0
+    Sudo
+    Doas
+}
+
+pub fn Escalator.as_str(esc: Escalator) -> str {
+    match esc {
+        .None => ""
+        .Root => "root"
+        .Run0 => "run0"
+        .Sudo => "sudo"
+        .Doas => "doas"
+    }
+}
+
 pub struct DistroInfo {
     pub os: str = "linux"
     pub arch: str = "x86_64"
     pub distro_id: str = "linux"
     pub distro_name: str = "Linux"
     pub pm: PackageManager = .Unknown
-    pub escalator: str = ""
+    pub escalator: Escalator = .None
     pub is_root: bool = false
+    pub brew_bin: str = "brew"
     pub home_dir: str = ""
     pub config_dir: str = ""
 }
@@ -47,8 +67,8 @@ pub fn DistroInfo.format_summary(i: DistroInfo) -> str {
     } else {
         i.os.clone()
     }
-    let esc = if !i.escalator.is_empty() {
-        i.escalator.clone()
+    let esc = if i.escalator != .None {
+        i.escalator.as_str()
     } else if i.pm == .Brew {
         "none (brew)"
     } else if i.is_root {
@@ -63,13 +83,16 @@ pub fn DistroInfo.install_command(i: DistroInfo, packages: Vec<str>) -> Vec<str>
     if packages.is_empty() {
         return []
     }
-    let cmd: Vec<str> = Vec.with_capacity(packages.len() + 6)
-    if !i.is_root && !i.escalator.is_empty() && i.pm != .Brew {
-        if i.escalator == "run0" {
-            cmd.push("run0")
-            cmd.push("--background=")
-        } else {
-            cmd.push(i.escalator.clone())
+    let cmd = Vec.with_capacity(packages.len() + 6)
+    if !i.is_root && i.pm != .Brew {
+        match i.escalator {
+            .Run0 => {
+                cmd.push("run0")
+                cmd.push("--background=")
+            }
+            .Sudo => { cmd.push("sudo") }
+            .Doas => { cmd.push("doas") }
+            .None | .Root => {}
         }
     }
     match i.pm {
@@ -108,7 +131,8 @@ pub fn DistroInfo.install_command(i: DistroInfo, packages: Vec<str>) -> Vec<str>
             cmd.push("-y")
         }
         .Brew => {
-            cmd.push("brew")
+            let brew = if i.brew_bin.is_empty() { "brew" } else { i.brew_bin.clone() }
+            cmd.push(brew)
             cmd.push("install")
             for p in packages {
                 for tok in p.split(" ") {
@@ -192,7 +216,7 @@ priv fn bin_in_path(name: str, path_dirs: Vec<str>) -> bool needs { std.sys.Fs }
 }
 
 priv fn split_path_dirs(path_env: str) -> Vec<str> {
-    let out: Vec<str> = []
+    let out = []
     for dir in path_env.split(":") {
         let d = dir.trim()
         if !d.is_empty() { out.push(d) }
@@ -200,10 +224,23 @@ priv fn split_path_dirs(path_env: str) -> Vec<str> {
     out
 }
 
+priv fn detect_brew_bin(dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    if bin_in_path("brew", dirs) {
+        return "brew"
+    }
+    if path_exists("/opt/homebrew/bin/brew") {
+        return "/opt/homebrew/bin/brew"
+    }
+    if path_exists("/usr/local/bin/brew") {
+        return "/usr/local/bin/brew"
+    }
+    ""
+}
+
 priv fn detect_pm(distro_id: str, dirs: Vec<str>) -> PackageManager needs { std.sys.Fs } {
     match distro_id {
         "macos" => {
-            if bin_in_path("brew", dirs) || path_exists("/opt/homebrew/bin/brew") || path_exists("/usr/local/bin/brew") {
+            if !detect_brew_bin(dirs).is_empty() {
                 return .Brew
             }
         }
@@ -237,40 +274,41 @@ priv fn detect_pm(distro_id: str, dirs: Vec<str>) -> PackageManager needs { std.
     if bin_in_path("apk", dirs) { return .Apk }
     if bin_in_path("zypper", dirs) { return .Zypper }
     if bin_in_path("xbps-install", dirs) { return .Xbps }
-    if bin_in_path("brew", dirs) { return .Brew }
+    if !detect_brew_bin(dirs).is_empty() { return .Brew }
     .Unknown
 }
 
-priv fn detect_escalator(distro_id: str, is_root: bool, dirs: Vec<str>) -> str needs { std.sys.Fs } {
-    if is_root { return "" }
+priv fn detect_escalator(distro_id: str, is_root: bool, dirs: Vec<str>) -> Escalator needs { std.sys.Fs } {
+    if is_root { return .Root }
     if (distro_id == "aerynos" || distro_id == "serpent") && bin_in_path("run0", dirs) {
-        return "run0"
+        return .Run0
     }
     if bin_in_path("sudo", dirs) {
-        return "sudo"
+        return .Sudo
     }
     if bin_in_path("run0", dirs) && path_exists("/run/systemd/system") {
-        return "run0"
+        return .Run0
     }
     if bin_in_path("doas", dirs) {
-        return "doas"
+        return .Doas
     }
     if bin_in_path("run0", dirs) {
-        return "run0"
+        return .Run0
     }
-    ""
+    .None
 }
 
-priv fn detect_os_and_arch() -> (str, str) needs { std.sys.Fs } {
-    let os_name = if path_exists("/System/Library/CoreServices/SystemVersion.plist") {
-        "darwin"
-    } else {
-        "linux"
+priv fn detect_os_and_arch() -> (str, str) {
+    let os_name = match std.os.target() {
+        .MacOs => "darwin"
+        .Linux => "linux"
+        .Windows => "windows"
+        .Wasm => "wasm"
     }
-    let is_arm64 = path_exists("/lib/ld-linux-aarch64.so.1")
-        || path_exists("/lib64/ld-linux-aarch64.so.1")
-        || path_exists("/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1")
-    let arch_name = if is_arm64 { "arm64" } else { "x86_64" }
+    let arch_name = match std.os.host_cpu() {
+        .Aarch64 => "arm64"
+        .X86_64 => "x86_64"
+    }
     (os_name, arch_name)
 }
 
@@ -286,6 +324,7 @@ pub fn detect_distro() -> DistroInfo needs { std.sys.Fs, std.sys.Env } {
         .None => (std.sys.Env.var("USER") ?? "") == "root"
     }
     let dirs = split_path_dirs(std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin")
+    let brew_bin = detect_brew_bin(dirs)
 
     let info = DistroInfo {
         os: os_name
@@ -293,8 +332,9 @@ pub fn detect_distro() -> DistroInfo needs { std.sys.Fs, std.sys.Env } {
         distro_id: ""
         distro_name: ""
         pm: .Unknown
-        escalator: ""
+        escalator: .None
         is_root: is_root
+        brew_bin: if brew_bin.is_empty() { "brew" } else { brew_bin }
         home_dir: home
         config_dir: cfg
     }
@@ -303,7 +343,7 @@ pub fn detect_distro() -> DistroInfo needs { std.sys.Fs, std.sys.Env } {
         info.distro_id = "macos"
         info.distro_name = "macOS"
         info.pm = detect_pm("macos", dirs)
-        info.escalator = ""
+        info.escalator = .None
         return info
     }
 

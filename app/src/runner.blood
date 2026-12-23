@@ -26,6 +26,28 @@ pub fn InstallMode.label(m: InstallMode, has_config: bool) -> str {
     }
 }
 
+pub fn InstallMode.short_word(m: InstallMode, has_config: bool) -> str {
+    if !has_config {
+        return "pkg"
+    }
+    match m {
+        .Both => "all"
+        .PackageOnly => "pkg"
+        .ConfigOnly => "cfg"
+    }
+}
+
+pub fn InstallMode.describe(m: InstallMode, has_config: bool) -> str {
+    if !has_config {
+        return "package only"
+    }
+    match m {
+        .Both => "package and config"
+        .PackageOnly => "package only"
+        .ConfigOnly => "config only"
+    }
+}
+
 pub struct Selection {
     pub item: Item
     pub mode: InstallMode
@@ -36,6 +58,15 @@ pub struct ScriptAction {
     pub script: str
 }
 
+@derive(Copy)
+pub struct ConfigCounts {
+    pub link: u64 = 0
+    pub update: u64 = 0
+    pub keep: u64 = 0
+    pub backup: u64 = 0
+    pub skip: u64 = 0
+}
+
 pub struct Plan {
     pub distro_info: DistroInfo
     pub active_theme_name: str = ""
@@ -44,52 +75,74 @@ pub struct Plan {
     pub config_plan: Vec<PlanItem> = []
     pub custom_scripts: Vec<ScriptAction> = []
     pub warnings: Vec<str> = []
-    pub dry_run: bool = false
-    pub keep_existing: bool = true
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
 }
 
-pub fn Plan.config_counts(p: Plan) -> (u64, u64, u64, u64) {
-    let link_n: u64 = 0
-    let keep_n: u64 = 0
-    let bkp_n: u64 = 0
-    let skip_n: u64 = 0
+pub fn Plan.config_counts(p: Plan) -> ConfigCounts {
+    let counts = ConfigCounts {}
     for it in p.config_plan {
-        match resolve_action(it, p.keep_existing) {
-            .Link => { link_n += 1 }
-            .Keep => { keep_n += 1 }
-            .Backup => { bkp_n += 1 }
-            .Skip => { skip_n += 1 }
+        match resolve_action(it, p.conflict) {
+            .Link => { counts.link += 1 }
+            .Update => { counts.update += 1 }
+            .Keep => { counts.keep += 1 }
+            .Backup => { counts.backup += 1 }
+            .Skip => { counts.skip += 1 }
         }
     }
-    (link_n, keep_n, bkp_n, skip_n)
+    counts
 }
 
 @derive(Copy)
 pub struct PlanOptions {
-    pub dry_run: bool = false
-    pub keep_existing: bool = true
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
 }
 
-pub fn build_plan(d: DistroInfo, cfg_mgr: ConfigManager, selections: Vec<Selection>, dry_run: bool) -> Plan needs { std.sys.Fs } {
-    let cache: Map<str, Vec<PlanItem>> = Map.new()
-    let seen: Set<str> = Set.new()
-    let extra_warnings: Vec<str> = []
-    for sel in selections {
-        if (sel.mode == .Both || sel.mode == .ConfigOnly) && sel.item.has_config() {
-            let pkg = sel.item.stow_package.clone()
-            if !seen.contains(pkg) {
-                let _ = seen.insert(pkg.clone())
-                let planned = cfg_mgr.plan_package(pkg) catch {
-                    std.sys.IoError { path, .. } => {
-                        extra_warnings.push("failed planning dotfiles for ${pkg}: ${path}")
-                        []
-                    }
-                }
-                cache.insert(pkg, planned)
-            }
+pub fn default_selections(items: Vec<Item>, preferred_theme: str) -> Vec<Selection> {
+    let selections = []
+    for it in items {
+        let is_selected = if it.category == .Themes && !preferred_theme.is_empty() {
+            it.id == preferred_theme
+        } else {
+            it.default_selected
+        }
+        if is_selected {
+            let mode: InstallMode = if it.has_config() { .Both } else { .PackageOnly }
+            selections.push(Selection { item: it.clone(), mode: mode })
         }
     }
-    let plan = build_plan_from_cache(d, cache, selections, PlanOptions { dry_run: dry_run, keep_existing: cfg_mgr.keep_existing })
+    selections
+}
+
+pub fn cache_config_packages(cfg_mgr: ConfigManager, pkg_names: Vec<str>, mut warnings: Vec<str>) -> Map<str, Vec<PlanItem>> needs { std.sys.Fs } {
+    let cache = Map.new()
+    let seen = Set.new()
+    for pkg in pkg_names {
+        if !seen.contains(pkg) {
+            let _ = seen.insert(pkg.clone())
+            let planned = cfg_mgr.plan_package(pkg) catch {
+                std.sys.IoError { path, .. } => {
+                    warnings.push("failed planning dotfiles for ${pkg}: ${path}")
+                    []
+                }
+            }
+            cache.insert(pkg.clone(), planned)
+        }
+    }
+    cache
+}
+
+pub fn build_plan(d: DistroInfo, cfg_mgr: ConfigManager, selections: Vec<Selection>, run_mode: RunMode) -> Plan needs { std.sys.Fs } {
+    let pkg_names = []
+    for sel in selections {
+        if (sel.mode == .Both || sel.mode == .ConfigOnly) && sel.item.has_config() {
+            pkg_names.push(sel.item.stow_package.clone())
+        }
+    }
+    let extra_warnings = []
+    let cache = cache_config_packages(cfg_mgr, pkg_names, mut extra_warnings)
+    let plan = build_plan_from_cache(d, cache, selections, PlanOptions { run_mode: run_mode, conflict: cfg_mgr.conflict })
     for w in extra_warnings {
         plan.warnings.push(w.clone())
     }
@@ -99,12 +152,12 @@ pub fn build_plan(d: DistroInfo, cfg_mgr: ConfigManager, selections: Vec<Selecti
 pub fn build_plan_from_cache(d: DistroInfo, stow_cache: Map<str, Vec<PlanItem>>, selections: Vec<Selection>, opts: PlanOptions) -> Plan {
     let plan = Plan {
         distro_info: d.clone()
-        dry_run: opts.dry_run
-        keep_existing: opts.keep_existing
+        run_mode: opts.run_mode
+        conflict: opts.conflict
     }
 
-    let seen_pkgs: Set<str> = Set.new()
-    let regular: Vec<Selection> = Vec.with_capacity(selections.len())
+    let seen_pkgs = Set.new()
+    let regular = Vec.with_capacity(selections.len())
     let theme_sel: Option<Selection> = .None
 
     for sel in selections {
@@ -123,7 +176,7 @@ pub fn build_plan_from_cache(d: DistroInfo, stow_cache: Map<str, Vec<PlanItem>>,
 
     let target_index: Map<str, u64> = Map.new()
     let deduped: Vec<PlanItem> = []
-    let seen_configs: Set<str> = Set.new()
+    let seen_configs = Set.new()
 
     for sel in regular {
         let do_pkg = sel.mode == .Both || sel.mode == .PackageOnly
@@ -137,7 +190,7 @@ pub fn build_plan_from_cache(d: DistroInfo, stow_cache: Map<str, Vec<PlanItem>>,
                     let _ = seen_pkgs.insert(pkg.clone())
                     plan.packages_to_pm.push(pkg)
                 }
-            } else if sel.item.custom_script.is_empty() && sel.item.stow_package.is_empty() {
+            } else if sel.item.custom_script.is_empty() && sel.item.category != .Themes {
                 plan.warnings.push("${sel.item.name} has no native package for ${d.pm.as_str()}")
             }
             if !sel.item.custom_script.is_empty() && !(sel.item.custom_script_fallback && found) {
@@ -188,8 +241,26 @@ priv fn push_output_lines(bytes: Vec<u8>, prefix: str, mut logs: Vec<str>) {
     }
 }
 
+priv fn check_exit_failure(status: std.sys.Exit, label: str) -> Option<str> {
+    match status {
+        .Code { code } => {
+            if code != 0 {
+                .Some("${label} exited with code ${code}")
+            } else {
+                .None
+            }
+        }
+        .Signal { number } => .Some("${label} terminated by signal ${number}")
+        .Unknown => .Some("${label} did not exit cleanly")
+    }
+}
+
 pub fn Plan.execute(p: Plan, cfg_mgr: ConfigManager, mut logs: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
-    if p.dry_run {
+    for w in p.warnings {
+        logs.push("Warning: ${w}")
+    }
+
+    if p.run_mode == .DryRun {
         logs.push("[DRY RUN] Simulating Term1zz setup...")
         if !p.active_theme_name.is_empty() {
             logs.push("[DRY RUN] Active Theme Preset: ${p.active_theme_name} (configuring terminal suite)")
@@ -199,7 +270,7 @@ pub fn Plan.execute(p: Plan, cfg_mgr: ConfigManager, mut logs: Vec<str>) needs {
             logs.push("[DRY RUN] Would execute package install: ${std.text.join(cmd, " ")}")
         }
         for item in p.config_plan {
-            let eff = resolve_action(item, p.keep_existing)
+            let eff = resolve_action(item, p.conflict)
             logs.push("[DRY RUN] Config action ${eff.as_str()}: ${item.source_path} -> ${item.target_path}")
         }
         for sa in p.custom_scripts {
@@ -221,55 +292,52 @@ pub fn Plan.execute(p: Plan, cfg_mgr: ConfigManager, mut logs: Vec<str>) needs {
             let out = std.sys.run_bytes(cmd, 1048576)?
             push_output_lines(out.stdout, "", mut logs)
             push_output_lines(out.stderr, "", mut logs)
-            match out.status {
-                .Code { code } => {
-                    if code != 0 {
-                        fail std.sys.IoError { kind: .Other { code: code.to_i32() }, path: "package installation failed (exit ${code})" }
-                    }
-                }
-                _ => {
-                    fail std.sys.IoError { kind: .Other { code: 1 }, path: "package installation terminated abnormally" }
-                }
+            if check_exit_failure(out.status, "package installation") is .Some(msg) {
+                fail std.sys.IoError { kind: .Other { code: 1 }, path: msg }
             }
             logs.push("Package installation completed.")
         }
     }
 
     if !p.config_plan.is_empty() {
-        let (link_n, keep_n, bkp_n, skip_n) = p.config_counts()
-        logs.push("Configs: ${link_n} new, ${keep_n} kept, ${bkp_n} backup+replace, ${skip_n} already linked.")
-        let apply_mgr = ConfigManager { keep_existing: p.keep_existing, ..cfg_mgr.clone() }
+        let c = p.config_counts()
+        logs.push("Configs: ${c.link} new, ${c.update} updated, ${c.keep} kept, ${c.backup} backup+replace, ${c.skip} already linked.")
+        let apply_mgr = ConfigManager { conflict: p.conflict, run_mode: p.run_mode, ..cfg_mgr.clone() }
         apply_mgr.apply(p.config_plan)?
-        if bkp_n > 0 {
-            logs.push("Backups saved to ${cfg_mgr.backup_dir} (see manifest.tsv).")
+        if c.backup > 0 {
+            logs.push("Backups saved under ${cfg_mgr.backup_dir} (see manifest.tsv).")
         }
         logs.push("Configurations applied successfully.")
     }
 
+    let hook_warnings: u64 = 0
     for sa in p.custom_scripts {
         logs.push("Executing setup hook: ${sa.name}...")
         let argv: Vec<str> = ["sh", "-c", sa.script.clone()]
         let cmd = std.sys.argv_command(argv)
         let out = std.sys.run_bytes(cmd, 262144) catch {
             std.sys.IoError { path, .. } => {
+                hook_warnings += 1
                 logs.push("Warning: setup hook for ${sa.name} failed to start: ${path}")
                 continue
             }
         }
         push_output_lines(out.stdout, "  ", mut logs)
-        match out.status {
-            .Code { code } => {
-                if code != 0 {
-                    logs.push("Warning: setup hook for ${sa.name} exited with code ${code}")
-                } else {
-                    logs.push("Completed setup hook for ${sa.name}.")
-                }
+        push_output_lines(out.stderr, "  ", mut logs)
+        match check_exit_failure(out.status, "setup hook for ${sa.name}") {
+            .Some(msg) => {
+                hook_warnings += 1
+                logs.push("Warning: ${msg}")
             }
-            _ => {
-                logs.push("Warning: setup hook for ${sa.name} did not exit cleanly")
+            .None => {
+                logs.push("Completed setup hook for ${sa.name}.")
             }
         }
     }
 
-    logs.push("All Term1zz operations completed successfully!")
+    if hook_warnings > 0 {
+        logs.push("Term1zz completed with ${hook_warnings} hook warning(s).")
+    } else {
+        logs.push("All Term1zz operations completed successfully!")
+    }
 }

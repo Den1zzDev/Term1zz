@@ -6,21 +6,50 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.19"
+  BLOOD_INSTALLER_REF: "2d107f137191b2c89b36998034017627a48fbf34"
+  BLOOD_INSTALLER_SHA256: "2e2c0e901fda87443130bc45e69678974c581a466e645b441b3dc0d0dfe44ab8"
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-amd64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Blood
+      - name: Install pinned Blood
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          set -eu
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/${BLOOD_INSTALLER_REF}/tools/install/install.sh" -o "$tmp/install.sh"
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "${BLOOD_INSTALLER_SHA256}  $tmp/install.sh" | sha256sum -c -
+          else
+            echo "${BLOOD_INSTALLER_SHA256}  $tmp/install.sh" | shasum -a 256 -c -
+          fi
+          sh "$tmp/install.sh" --version "${BLOOD_VERSION}"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
 
-      - name: Check, lint, test, and build
+      - name: Check, lint, test, build, and shell syntax
         run: |
-          blood check app
+          set -eu
+          sh -n scripts/install.sh setup.sh
+          blood check app --all-errors
           blood lint app
           blood test app/src/term1zz_tests.blood
           blood build term1zz.main -o ./term1zz

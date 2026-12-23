@@ -4,10 +4,10 @@ Terminal environment manager and dotfile orchestrator for Linux and macOS — re
 
 Term1zz detects your operating system, package manager, and privilege escalation tools to install modern command-line utilities, apply unified theme presets, and safely symlink dotfiles with timestamped backups.
 
-- **758 KB+ compact native binary** (down from 5.1 MB in Go — zero GC, compile-time ownership)
+- **~807 KiB compact native binary** (down from 5.1 MB in Go — zero GC, compile-time ownership)
 - **Rice-safe by default**: existing dotfiles are **kept untouched** (`KEEP`) unless you explicitly pass `--overwrite` or press `o`, which creates timestamped backups plus a `manifest.tsv` restore map
 - **Zero heap hashmaps** for package lookup (flat `PackageMap` struct, O(1) direct match)
-- **49 curated tools and 4 themes** (`catppuccin`, `everforest`, `tokyonight`, `blood`)
+- **45 curated tools and 4 theme presets** (`49` catalog items: `catppuccin`, `everforest`, `tokyonight`, `blood`)
 - **Headless `--plain` and `--ansi` frame rendering** for scripting and CI checks
 
 ---
@@ -86,7 +86,7 @@ Positional arguments after `--plain` / `--ansi` are `WIDTH HEIGHT [CATEGORY_INDE
 | `--status` | Show managed dotfile link status (`LINKED` / `MISSING` / `MODIFIED`) from `state.tsv` |
 | `--unlink` | Remove only unmodified Term1zz symlinks recorded in `state.tsv` |
 | `--restore DIR` | Restore backed-up dotfiles from `<DIR>/manifest.tsv` |
-| `--blood` | Use the Blood crimson TUI palette |
+| `--blood` | Use the Blood crimson TUI palette (palette only; use `--theme blood` for dotfiles) |
 | `--plain [W H ...]` | Render a headless plain-text frame |
 | `--ansi [W H ...]` | Render a headless ANSI-colored frame |
 | `-v`, `--version` | Display Term1zz version |
@@ -98,7 +98,7 @@ Positional arguments after `--plain` / `--ansi` are `WIDTH HEIGHT [CATEGORY_INDE
 
 | Platform / Distro | Package Manager | Elevation |
 | --- | --- | --- |
-| **macOS** | Homebrew (`brew`) | None (Homebrew standard) |
+| **macOS** (arm64 prebuilt) | Homebrew (`brew`) | None (Homebrew standard) |
 | **AerynOS** | `moss` | `run0` / `sudo` |
 | **Arch Linux / CachyOS** | `pacman` | `sudo` / `run0` / `doas` |
 | **Fedora** | `dnf` | `sudo` / `run0` / `doas` |
@@ -117,10 +117,10 @@ app/
 ├── package.blood            term1zz package manifest (v0.3.0)
 └── src/
     ├── main.blood           CLI parser, batch mode, headless frames, TUI launcher
-    ├── distro.blood         OS/arch/distro/PM/escalator detection & command builder
-    ├── registry.blood       7 categories, 28 tools, flat PackageMap lookup
-    ├── configs.blood        Dotfile planner, recursive backup, atomic symlink apply
-    ├── runner.blood         Single-pass plan builder, theme precedence, execution
+    ├── distro.blood         OS/arch/distro/PM/escalator detection (`std.os.host_cpu`, `Escalator` enum)
+    ├── registry.blood       7 categories, 49 catalog items (45 tools, 4 themes), flat PackageMap lookup
+    ├── configs.blood        Dotfile planner, theme-override updates, recursive backup, atomic ledger writes
+    ├── runner.blood         Single-pass plan builder, theme precedence, execution & warning reporting
     ├── tui.blood            Batatui TUI with live theme switching and Blood palette
     └── term1zz_tests.blood  Unit & filesystem tests
 batatui/                     Local copy of orhun/batatui
