@@ -1,0 +1,152 @@
+namespace batatui
+
+priv const HELP: str = "Usage: batatui [--plain | --cells] [app] EXAMPLE [WIDTH HEIGHT [STATE COLUMN]]\n"
+priv fn examples() -> Vec<str> {
+    ["barchart","barchart-grouped","block","calendar","canvas","chart","collapsed-borders",
+        "gauge","line-gauge","list","logo","paragraph","scrollbar","shadow","sparkline","table","tabs"]
+}
+pub struct App {
+    pub name: str
+    pub apps: bool = false
+    pub program: Program = Program {}
+    pub index: u64 = 0
+    pub list_offset: u64 = 0
+    pub launch_separately: bool = false
+    pub from_gallery: bool = false
+    pub n: u64 = 0
+    pub m: u64 = 0
+    pub paused: bool = false
+    pub offset: u64 = 0
+}
+priv fn heading(mut b: Buffer, title: str, hint: str) {
+    if b.area.h > 1 { heading_at(mut b,title,hint) }
+}
+priv fn heading_at(mut b: Buffer, title: str, hint: str) {
+    let l = rich([span(title,mods(BOLD)),plain(hint)])
+    l.alignment = .Some(.Center)
+    let top = b.area.row(0)
+    l.render(top,mut b)
+}
+priv fn body(mut b: Buffer, title: str) -> Rect {
+    heading(mut b,title," (Press 'q' to quit)")
+    let r = b.area
+    rect(r.x,r.y+2,r.w,sub(r.h,2))
+}
+pub fn App.render(mut app: App, mut b: Buffer, today: std.time.Date) {
+    if b.area.empty() { return }
+    match app.name {
+        "gauge" => example_gauge(mut b)
+        "line-gauge" => example_line_gauge(mut b,app.n)
+        "sparkline" => example_sparkline(mut b,app.n)
+        "table" => example_table(mut app,mut b)
+        "list" => example_list(mut app,mut b)
+        "scrollbar" => example_scrollbar(mut b,app.n,app.m)
+        "tabs" => example_tabs(mut b,app.n%3)
+        "calendar" => example_calendar(mut b,today)
+        "barchart" | "barchart-grouped" => example_bars(mut b,app.name == "barchart-grouped")
+        "canvas" => example_canvas(mut b)
+        "chart" => example_chart(mut b)
+        "block" => example_block(mut b)
+        "collapsed-borders" => example_collapsed(mut b,app.n%4)
+        "paragraph" => example_paragraph(mut b)
+        "shadow" => example_shadow(mut b)
+        "logo" => example_logo(mut b,app.n == 1)
+        _ => {}
+    }
+}
+priv fn update(mut app: App, key: str, w: u64) -> bool {
+    if key == "q" || key == "\x1b" || key == "\x03" || key == "\x04" { return false }
+    match app.name {
+        "line-gauge" => {
+            if key == " " { app.paused = !app.paused }
+            if key == "r" { app.n = 0; app.paused = true }
+            if !app.paused { app.n = min(w,app.n+1) }
+        }
+        "sparkline" => { if !key.is_empty() { return false }; app.n += 1 }
+        "list" | "table" | "scrollbar" | "tabs" => navigate(mut app,key)
+        "collapsed-borders" => {
+            app.n = match key { "\x1b[A" => 0, "\x1b[D" => 1, "\x1b[C" => 2, "\x1b[B" => 3, _ => app.n }
+        }
+        _ => { if !key.is_empty() { return false } }
+    }
+    true
+}
+priv fn number(args: Vec<str>, i: u64, fallback: u64) -> u64 {
+    if i < args.len() { std.num.parse_u64(args[i]) ?? fallback } else { fallback }
+}
+priv fn launch(mut app: App) needs { std.sys.Tty, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    if app.name == "async-github" { run_github()?; return }
+    let viewport: Viewport = match app.name {
+        "logo" => .Inline(if app.n == 1 { 4 } else { 3 }), "inline" => .Inline(8), _ => .Fullscreen
+    }
+    let bounds: Option<Rect> = match app.name {
+        "demo2" => .Some(rect(0,0,81,18))
+        "release-header" => .Some(rect(0,0,68,16))
+        _ => .None
+    }
+    app.program.seed = std.sys.Clock.wall().ns.to_u64()%1000000
+    run_app(mut app,Options { viewport, bounds, paste: app.apps })?
+    if app.name == "tracing" {
+        std.sys.write_text("tracing.log","Starting tracing example\n${std.text.join(app.program.log,"\n")}\nExiting tracing example\n")?
+        std.sys.Stdio.write_out("See the tracing.log file for the logs\n")?
+    }
+    if !app.program.output.is_empty() {
+        std.sys.Stdio.write_out(app.program.output)?
+        if app.name == "panic" { std.os.exit(1) }
+    }
+}
+priv fn run(args: Vec<str>) needs { std.sys.Tty, std.sys.Stdio, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let cells = args.len() > 0 && args[0] == "--cells"
+    let plain_output = args.len() > 0 && args[0] == "--plain"
+    let i: u64 = if cells || plain_output { 1 } else { 0 }
+    let apps = args.len() > i && (args[i] == "app" || args[i] == "apps")
+    if apps { i += 1 }
+    let names = if apps { programs() } else { examples() }
+    if args.len() == i && !plain_output && !cells && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        let menu = App { name: "gallery", from_gallery: true, apps }
+        loop {
+            run_app(mut menu,Options { paste: true })?
+            if !menu.launch_separately { break }
+            menu.launch_separately = false
+            let selected = App { name: menu.name.clone(), apps: true, program: Program.new(menu.name,0,0) }
+            launch(mut selected)?
+            menu.name = "gallery"
+        }
+        return
+    }
+    if !apps && args.len() > i && !names.contains(args[i]) && programs().contains(args[i]) {
+        apps = true
+        names = programs()
+    }
+    if args.len() <= i || !names.contains(args[i]) {
+        std.sys.Stdio.write_out("${HELP}Widgets: ${std.text.join(examples(),"  ")}\nApps: ${std.text.join(programs(),"  ")}\n")?
+        return
+    }
+    let app = App { name: args[i].clone(), n: number(args,i+3,0), m: number(args,i+4,0) }
+    app.apps = apps
+    if apps { app.program = Program.new(app.name,app.n,app.m) }
+    if app.name == "logo" && args.len() > i+1 && args[i+1] == "small" { app.n = 1 }
+    if !cells && !plain_output && std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) {
+        launch(mut app)?
+        return
+    }
+    let w = min(4096,number(args,i+1,80))
+    let h = min(1024,number(args,i+2,24))
+    let sink = TestBackend.new(w,h)
+    let t = Terminal {}
+    let area = sink.screen.area
+    if apps && args.len() > i+5 {
+        for event in decode_events(args[i+5]) { let _ = app.program.handle(event,area) }
+    }
+    let now = std.sys.Clock.wall()
+    t.draw(mut sink,area) { mut f =>
+        let snapshot = app.clone()
+        snapshot.view(mut f,now)
+    }
+    if cells { std.sys.Stdio.write_out(sink.screen.dump())? } else { std.sys.Stdio.write_out(sink.screen.plain())? }
+}
+pub fn main() {
+    provide { std.sys.Host, std.os.Libc } {
+        run(std.os.args()) catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("terminal I/O failed") }
+    }
+}

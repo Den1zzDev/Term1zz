@@ -1,0 +1,294 @@
+namespace batatui
+
+priv fn programs() -> Vec<str> {
+    ["advanced-widget-impl","async-github","calendar-explorer","canvas","chart",
+        "color-explorer","colors-rgb","constraint-explorer","constraints","custom-widget",
+        "demo","demo2","flex","gauge","hello-world",
+        "hyperlink","inline","input-form","minimal","modifiers",
+        "mouse-drawing","panic","popup","release-header","scrollbar",
+        "table","todo-list","tracing","user-input","volatility-surface",
+        "weather","widget-ref-container"]
+}
+
+pub struct Program {
+    pub name: str = ""
+    pub n: u64 = 0
+    pub m: u64 = 0
+    pub ticks: u64 = 0
+    pub paused: bool = false
+    pub editor: Editor = Editor {}
+    pub selection: Selection = Selection {}
+    pub done: u64 = 50
+    pub drawing: Drawing = Drawing {}
+    pub date: Option<std.time.Date> = .None
+    pub fps: u64 = 0
+    pub first_ns: i64 = 0
+    pub frames: u64 = 0
+    pub gap: i64 = 0
+    pub constraints: Vec<Constraint> = [.Length(20),.Length(20),.Length(20)]
+    pub seed: u64 = 0
+    pub pool: DownloadPool = DownloadPool {}
+    pub log: Vec<str> = []
+    pub indices: Vec<u64> = [0,0,0,0,0]
+    pub destroy: bool = false
+    pub camera: Surface3D = Surface3D {}
+    pub pulls: Vec<Pull> = []
+    pub status: str = "Idle"
+    pub output: str = ""
+}
+pub fn Program.new(name: str, n: u64, m: u64) -> Program {
+    if name == "gauge" { return Program { name: name.clone(),ticks: n,paused: n == 0 } }
+    if name == "demo" { return Program { name: name.clone(),n: n%3,ticks: m } }
+    if name == "demo2" {
+        let p = Program { name: name.clone(),n: n%5 }
+        let count = tab_rows(p.n)
+        p.indices[p.n] = if count == 0 { min(m,65535) } else { m%count }
+        return p
+    }
+    Program { name: name.clone(), n, m, ticks: n }
+}
+pub fn Program.interval(p: Program) -> i32 {
+    match p.name {
+        "canvas" => 16
+        "gauge" => 50
+        "chart" => 250
+        "colors-rgb" => 16
+        "inline" | "tracing" => 100
+        "demo" => 250
+        "demo2" => 20
+        "volatility-surface" => 20
+        "advanced-widget-impl" => 20
+        _ => 150
+    }
+}
+pub fn Program.handle(mut p: Program, event: Event, area: Rect) -> Action {
+    if event is .Tick {
+        if p.name == "canvas" { p.ticks += 1; return .Redraw }
+        if p.name == "gauge" && !p.paused { p.ticks += 1; return .Redraw }
+        if p.name == "chart" { p.ticks += 1; return .Redraw }
+        if p.name == "colors-rgb" { p.ticks += 1; return .Redraw }
+        if p.name == "inline" { return p.pool.advance(p.seed) }
+        if p.name == "demo" { p.ticks += 1; return .Redraw }
+        if p.name == "demo2" { p.ticks += 1; return if p.destroy { .Redraw } else { .Continue } }
+        if p.name == "volatility-surface" && !p.paused { p.ticks += 1; return .Redraw }
+        if p.name == "advanced-widget-impl" { p.ticks += 1; return .Redraw }
+        return .Continue
+    }
+    if p.name == "user-input" || p.name == "input-form" {
+        if event is .Paste(content) {
+            for part in content.chars() {
+                if part >= 32 && part != 127 {
+                    let s = ""
+                    std.text.push_char(mut s,std.text.Char(part))
+                    if p.name == "input-form" { let _ = p.editor.form(s) }
+                    else if p.editor.editing { let _ = p.editor.message(s) }
+                }
+            }
+            return .Redraw
+        }
+        let .Key(k) = event else { return .Continue }
+        if p.name == "user-input" { return p.editor.message(k) }
+        p.output = p.editor.form(k)
+        if !p.output.is_empty() { return .Quit }
+        return .Redraw
+    }
+    if event is .Mouse { button,x,y,released } {
+        if p.name == "canvas" || p.name == "mouse-drawing" || p.name == "custom-widget" {
+            p.pointer(button,x,y,released)
+            return .Redraw
+        }
+    }
+    if p.name == "tracing" {
+        if event is .Key(k) {
+            let label = match k {
+                "\x1b[A" => "Up", "\x1b[B" => "Down", "\x1b[C" => "Right", "\x1b[D" => "Left",
+                "\x1b" => "Esc","\r" => "Enter",_ => if printable(k) { "Char('$k')" } else { "Control" }
+            }
+            p.log.push("Key(KeyEvent { code: $label, modifiers: NONE, kind: Press, state: NONE })")
+        }
+        if event is .Resize(r) { p.log.push("Resize(${r.w}, ${r.h})") }
+    }
+    let .Key(key) = event else { return .Continue }
+    if key == "q" || key == "\x1b" { return .Quit }
+    match p.name {
+        "popup" => { if key == "p" { p.n = 1-p.n%2 } }
+        "panic" => {
+            if key == "h" { p.n = 1 }
+            if key == "p" || key == "e" {
+                p.output = if key == "e" { "intentional demo error\n" }
+                    else if p.n == 0 { "Panic hook enabled. Terminal restored.\nintentional demo panic\n" }
+                    else { "Panic hook disabled. Batatui restored the terminal for safety.\nintentional demo panic\n" }
+                return .Quit
+            }
+        }
+        "todo-list" => p.todo_key(key)
+        "canvas" | "custom-widget" | "mouse-drawing" => p.pointer_key(key)
+        "calendar-explorer" => p.calendar_key(key)
+        "scrollbar" => p.scroll_key(key)
+        "gauge" => { if key == " " || key == "\r" || key == "\n" { p.paused = false; p.ticks += 1 } }
+        "chart" => {}
+        "constraints" | "flex" => p.layout_key(key)
+        "constraint-explorer" => p.explorer_key(key)
+        "table" => p.table_key(key)
+        "inline" | "tracing" => {}
+        "demo" => p.classic_key(key)
+        "demo2" => p.demo2_key(key)
+        "volatility-surface" => p.surface_key(key)
+        "async-github" => {
+            if key == "j" || key == "\x1b[B" { p.n = min(p.n+1,sub(p.pulls.len(),1)) }
+            if key == "k" || key == "\x1b[A" { p.n = sub(p.n,1) }
+        }
+        "hello-world" => {}
+        _ => { return .Quit }
+    }
+    .Redraw
+}
+priv fn panel(mut b: Buffer, r: Rect, title: str) -> Rect {
+    let block = Block { title: title.clone(),border_style: fg(muted()),title_style: fg(coral()) }
+    block.render(r,mut b)
+    block.inner(r)
+}
+priv fn put(mut b: Buffer, r: Rect, s: str) {
+    let _ = b.write(r,s,Style {})
+}
+priv fn centered(mut b: Buffer, r: Rect, s: str, style: Style) {
+    Paragraph { content: text(s), alignment: .Center, style }.render(r,mut b)
+}
+pub fn Program.draw(mut p: Program, mut f: Frame, today: std.time.Date) {
+    let a = f.buffer.area
+    if a.empty() { return }
+    f.buffer.paint(a,blood_style())
+    match p.name {
+        "hello-world" => f.render_widget(span("Hello World! (press 'q' to quit)",fg(coral())),a)
+        "user-input" => p.editor.draw_messages(mut f)
+        "input-form" => p.editor.draw_form(mut f)
+        "todo-list" => p.todo(mut f.buffer)
+        "canvas" => p.canvas(mut f.buffer)
+        "custom-widget" => p.buttons(mut f)
+        "mouse-drawing" => p.drawing.draw(mut f.buffer)
+        "calendar-explorer" => p.year(mut f.buffer,today)
+        "scrollbar" => p.scroll_demo(mut f.buffer)
+        "gauge" => p.gauges(mut f.buffer)
+        "chart" => chart_app(mut f.buffer,p.ticks)
+        "color-explorer" => color_explorer(mut f.buffer)
+        "colors-rgb" => colors_rgb(mut f.buffer,p.ticks,p.fps)
+        "constraints" | "flex" => p.layout_view(mut f.buffer)
+        "constraint-explorer" => p.explorer(mut f.buffer)
+        "table" => p.contacts_view(mut f.buffer)
+        "inline" => p.downloads(mut f.buffer)
+        "tracing" => {
+            let r = panel(mut f.buffer,a,"Tracing example. Press 'q' to quit.")
+            for i in 0..min(10,p.log.len()) { put(mut f.buffer,r.row(i),p.log[p.log.len()-1-i]) }
+        }
+        "demo" => p.classic(mut f)
+        "demo2" => p.demo2(mut f.buffer,today)
+        "volatility-surface" => p.surface(mut f)
+        "async-github" => p.github(mut f.buffer)
+        "minimal" => f.render_widget(span("Hello World!",fg(coral())),a)
+        "widget-ref-container" => {
+            let rows = split(a,.Vertical,[.Percentage(50),.Percentage(50)],0)
+            f.render_widget(Bordered { block: Block {}, content: "Hello" },rows[0])
+            f.render_widget(Bordered { block: Block {}, content: "Goodbye" },rows[1])
+        }
+        "advanced-widget-impl" => advanced_widgets(mut f.buffer,p.ticks)
+        "popup" => popup(mut f.buffer,p.n != 0)
+        "panic" => panic_screen(mut f.buffer,p.n != 0)
+        "modifiers" => modifiers(mut f.buffer)
+        "release-header" => release_header(mut f.buffer)
+        "weather" => weather(mut f.buffer,p.m+p.seed)
+        "hyperlink" => {
+            let link = rich([plain("Example "),span("hyperlink",fg(coral()))])
+            f.render_widget(link,a)
+            for i in 0..min(17,a.w) { f.buffer.cells[i].link = "https://example.com" }
+        }
+        _ => {}
+    }
+}
+
+priv fn advanced_widgets(mut b: Buffer, ticks: u64) {
+    let a = b.area
+    let r = split(a,.Vertical,[.Length(1),.Length(1),.Length(2),.Length(1)],0)
+    put(mut b,r[0],"Hello, Batatui!!")
+    let t = (ticks+2)/5
+    put(mut b,r[1],"Elapsed: ${t/10}.${t%10}s")
+    let cols = split(r[2],.Horizontal,[.Length(4),.Length(4)],0)
+    Fill { symbol: "█", style: fg(.Red) }.render(cols[0],mut b)
+    Fill { symbol: "█", style: fg(coral()) }.render(cols[1],mut b)
+    let x = sub(a.right(),4)
+    Fill { symbol: "█", style: fg(.Green) }.render(rect(x,r[2].y,4,r[2].h),mut b)
+    put(mut b,r[3],"Green square is at ($x, ${r[2].y})")
+}
+priv fn popup(mut b: Buffer, show: bool) {
+    let a = b.area
+    b.label(a.row(0),"Press 'p' to toggle popup, 'q' to quit",.Center,Style {})
+    Block { title: "Content", style: Style { bg: garnet() } }.render(rect(0,1,a.w,sub(a.h,1)),mut b)
+    if show {
+        let r = Layout { direction: .Horizontal, constraints: [.Percentage(60)], flex: .Center }.split(a)[0]
+        let box = Layout { constraints: [.Percentage(20)], flex: .Center }.split(r)[0]
+        b.clear(box)
+        b.paint(box,blood_style())
+        let inside = panel(mut b,box,"Popup")
+        put(mut b,inside,"Lorem ipsum")
+    }
+}
+priv fn panic_screen(mut b: Buffer, disabled: bool) {
+    let a = b.area
+    let r = panel(mut b,a,"Panic Handler Demo")
+    let mode = if disabled { "Disabled" } else { "Enabled" }
+    centered(mut b,r,"Panic hook is currently: $mode\n\nPress `p` to cause a panic\nPress `e` to cause an error\nPress `h` to disable the panic hook\nPress `q` to quit\n\nWhen your app panics without a panic hook, you will likely have to\nreset your terminal afterwards with the `reset` command\n\nTry first with the panic handler enabled, and then with it disabled\nto see the difference",Style {})
+}
+priv fn modifiers(mut b: Buffer) {
+    let a = b.area
+    b.paint(a.row(0),Style { fg: .Red, add: BOLD })
+    let _ = b.write(a.row(0),"Note: not all terminals support all modifiers",Style { fg: .Red, add: BOLD })
+    let colors: Vec<Color> = [.Black,.DarkGray,.Gray,.White,.Red]
+    let names = ["NONE","BOLD","DIM","ITALIC","UNDERLINED","SLOW_BLINK","RAPID_BLINK","REVERSED","HIDDEN","CROSSED_OUT"]
+    let cs: Vec<Constraint> = []
+    for _ in 0..50 { cs.push(.Length(1)) }
+    let rows = split(rect(0,1,a.w,sub(a.h,1)),.Vertical,move cs,0)
+    for i in 0..50 {
+        if rows[i].empty() { continue }
+        let cols = split(rows[i],.Horizontal,[.Percentage(20),.Percentage(20),.Percentage(20),.Percentage(20),.Percentage(20)],0)
+        for j in 0..5 {
+            let k = (i*5+j)%10
+            let name = names[k]
+            let style = Style { fg: colors[(i/2)%5], bg: colors[i/10], add: if k == 0 { 0 } else { 1u64 << (k-1) } }
+            rich([span("$name${repeat(" ",12-name.len())}",style),span(".",Style { fg: .Black,bg: .Black })]).render(cols[j],mut b)
+        }
+    }
+}
+priv fn weather(mut b: Buffer, seed: u64) {
+    let a = b.area
+    b.label(a.row(0),"Weather demo",.Center,mods(BOLD))
+    let g = BarGroup {}
+    for i in 0..24 {
+        let t = 50+(i*17+7+seed%40)%40
+        let green = (255.0*(1.0-(t-50).to_f64()/40.0)).to_u8()
+        let st = fg(.Rgb(255,green,0))
+        let hh = if i < 10 { "0$i" } else { "$i" }
+        g.bars.push(Bar { value: t, label: "$hh:00", display: .Some(" $t°"), style: st, value_style: st.patch(mods(REVERSED)) })
+    }
+    BarChart { groups: [move g],bar_width: 5 }.render(rect(0,2,a.w,sub(a.h,2)),mut b)
+}
+priv fn release_header(mut b: Buffer) {
+    let a = b.area
+    dusk(mut b,a)
+    let box = a.inner(2,1)
+    b.clear(box)
+    b.paint(box,blood_style())
+    let cols = split(box,.Horizontal,[.Fill(1),.Length(24)],1)
+    let left = cols[0].centered(29,7)
+    b.paint(left,fg(coral()))
+    BatatuiLogo { small: true }.render(left,mut b)
+    centered(mut b,left.row(4),"v0.1.0",fg(peach()))
+    centered(mut b,left.row(6),"Built with Blood",fg(muted()))
+    let rows = split(cols[1].inner(1,1),.Vertical,[.Fill(1),.Fill(1)],0)
+    for i in 0..2 {
+        let block = Block { title: if i == 0 { " Library " } else { " Examples " },kind: .Rounded,
+            border_style: fg(coral()),title_style: fg(peach()),padding: Padding { left: 1,right: 1 } }
+        block.render(rows[i],mut b)
+        let s = if i == 0 { "Layout\nText and style\nWidgets\nBackends" }
+            else { "demo\ndemo2\ncanvas\nvolatility-surface" }
+        Paragraph { content: text(s) }.render(block.inner(rows[i]),mut b)
+    }
+}

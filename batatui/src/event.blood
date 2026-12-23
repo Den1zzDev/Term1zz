@@ -1,0 +1,167 @@
+namespace batatui
+
+pub enum Event {
+    Key(str), Resize(Rect), Tick, Focus(bool), Paste(str),
+    Mouse { button: u64, x: u64, y: u64, released: bool }
+}
+/// Decode one or more complete terminal events. CSI and SS3 arrow keys share
+/// the same representation so applications work with either cursor mode.
+pub fn decode_events(input: str) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let i: u64 = 0
+    while i < input.len() {
+        let start = i
+        i = std.text.next_grapheme(input,i)
+        if input.byte(start) == 27 && i < input.len() && (input.byte(i) == 91 || input.byte(i) == 79) {
+            i += 1
+            while i < input.len() && input.byte(i) < 64 { i += 1 }
+            if i < input.len() { i = std.text.next_grapheme(input,i) }
+        }
+        let s = input[start..i].clone()
+        if s == "\x1b[I" || s == "\x1b[O" { events.push(.Focus(s == "\x1b[I")); continue }
+        if s == "\x1b[200~" {
+            let end = input.find_from("\x1b[201~",i) ?? input.len()
+            events.push(.Paste(input[i..end].clone()))
+            i = min(input.len(),end+6)
+            continue
+        }
+        if s.starts_with("\x1b[<") && (s.ends_with("M") || s.ends_with("m")) {
+            let parts = s[3..s.len()-1].clone().split(";")
+            if parts.len() == 3 {
+                events.push(.Mouse { button: std.num.parse_u64(parts[0]) ?? 0,
+                    x: sub(std.num.parse_u64(parts[1]) ?? 1,1), y: sub(std.num.parse_u64(parts[2]) ?? 1,1),
+                    released: s.ends_with("m") })
+                continue
+            }
+        }
+        if s.starts_with("\x1bO") { s = "\x1b[${s[2..s.len()].clone()}" }
+        events.push(.Key(move s))
+    }
+    events
+}
+priv fn read_events(wait: i32) -> Vec<Event> needs { std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let status = std.os.term_poll(0,std.os.POLLIN,wait)
+    if status == 0 || status == -std.os.EINTR { return [.Tick] }
+    if status < 0 { return [.Key("\x04")] }
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Stdio.read_in(mut bytes)? == 0 { return [.Key("\x04")] }
+        let input = bytes.to_str() ?? ""
+        let incomplete = input.is_empty() || input.ends_with("\x1b") || input.ends_with("\x1b[") ||
+            input.ends_with("\x1bO") || (input.contains("\x1b[200~") && !input.contains("\x1b[201~"))
+        if !incomplete || bytes.len() > 1048576 || std.os.term_poll(0,std.os.POLLIN,25) <= 0 {
+            return decode_events(input)
+        }
+    }
+}
+test "batched UTF-8 keys, focus, mouse and bracketed paste" {
+    let events = decode_events("j\x1bOB🍴\x1b[I\x1b[<0;4;6M\x1b[200~q\x1b[201~")
+    assert events.len() == 6
+    assert events[1] is .Key("\x1b[B")
+    assert events[3] is .Focus(true)
+    assert events[4] is .Mouse { x: 3, y: 5, .. }
+    assert events[5] is .Paste("q")
+}
+
+@derive(Copy, Eq)
+pub enum Action { Continue, Redraw, Quit }
+pub trait Application {
+    fn take_history(mut app: Self) -> Vec<str> { [] }
+    fn wants_mouse(app: Self) -> bool { false }
+    fn tick_interval(app: Self, fallback: i32) -> i32 { fallback }
+    fn view(mut app: Self, mut frame: Frame, now: std.time.Timestamp)
+    fn on_event(mut app: Self, event: Event, area: Rect) -> Action
+}
+@derive(Copy)
+pub struct Options {
+    pub viewport: Viewport = .Fullscreen
+    pub bounds: Option<Rect> = .None
+    pub tick_ms: i32 = 150
+    pub mouse: bool = false
+    pub paste: bool = false
+    pub focus: bool = false
+}
+priv fn terminal_modes(o: Options, enabled: bool) -> str {
+    let code = if enabled { "h" } else { "l" }
+    let modes = ""
+    if o.mouse { modes.push("\x1b[?1002$code\x1b[?1006$code") }
+    if o.paste { modes.push("\x1b[?2004$code") }
+    if o.focus { modes.push("\x1b[?1004$code") }
+    modes
+}
+/// Drive a terminal application. The original line discipline and cursor are
+/// restored on every structured exit, including a failed draw or read.
+pub fn run_app<A: Application + ?Discard>(mut app: A, opts: Options) needs { std.sys.Tty, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { std.sys.IoError } {
+    let fd = std.os.from_raw(0)
+    defer { let _ = std.os.into_raw(move fd) }
+    let saved = std.sys.Tty.raw_mode(fd)?
+    defer { std.sys.Tty.restore(fd,saved) ?? () }
+    let size = std.sys.Tty.winsize(fd)?
+    let enter = "\x1b[?25l"
+    let leave = "\x1b[0m\x1b[?25h"
+    match opts.viewport {
+        .Fullscreen => { enter.push("\x1b[?1049h"); leave.push("\x1b[?1049l") }
+        .Inline(height) => {
+            let up = sub(min(size.rows.to_u64(),height),1)
+            enter.push(repeat("\r\n",up))
+            if up > 0 { enter.push("\x1b[${up}A") }
+            enter.push("\r\x1b[s")
+            leave.push("\x1b[u")
+            if up > 0 { leave.push("\x1b[${up}B") }
+            leave.push("\r\n")
+        }
+        .Fixed(_) => {}
+    }
+    leave.push(terminal_modes(opts,false))
+    defer { std.sys.Stdio.write_out(leave) ?? () }
+    enter.push(terminal_modes(opts,true))
+    std.sys.Stdio.write_out(enter)?
+    let t = Terminal { viewport: opts.viewport }
+    let tracking = opts.mouse
+    defer { if tracking && !opts.mouse { std.sys.Stdio.write_out("\x1b[?1003l\x1b[?1006l") ?? () } }
+    let redraw = true
+    let screen = Rect {}
+    loop {
+        let current = std.sys.Tty.winsize(fd)?
+        let next = rect(0,0,current.cols.to_u64(),current.rows.to_u64())
+        if screen != next {
+            if t.count > 0 && app.on_event(.Resize(next),next) == .Quit { return }
+            screen = next
+            redraw = true
+        }
+        let wanted = opts.mouse || app.wants_mouse()
+        if tracking != wanted {
+            tracking = wanted
+            let code = if tracking { "h" } else { "l" }
+            std.sys.Stdio.write_out("\x1b[?1003$code\x1b[?1006$code")?
+        }
+        if redraw {
+            if opts.viewport is .Inline(height) {
+                for message in app.take_history() {
+                    let up = sub(min(height,screen.h),1)
+                    let row = Buffer.new(rect(0,0,screen.w,1))
+                    put(mut row,rect(0,0,screen.w,1),message)
+                    let back = if up == 0 { "" } else { "\x1b[${up}A" }
+                    let rendered = row.plain()
+                    std.sys.Stdio.write_out("\x1b[u\r${rendered[0..sub(rendered.len(),1)].clone()}${repeat("\r\n",up+1)}$back\r\x1b[s")?
+                    t.previous = Buffer.new(Rect {})
+                }
+            }
+            let area = opts.viewport.area(screen)
+            if opts.bounds is .Some(bounds) { area = area.intersection(bounds) }
+            let f = t.frame(area)
+            app.view(mut f,std.sys.Clock.wall())
+            std.sys.Stdio.write_out(t.flush(move f))?
+            redraw = false
+        }
+        let events = read_events(app.tick_interval(opts.tick_ms))?
+        for event in events {
+            if event is .Key("\x03") || event is .Key("\x04") { return }
+            match app.on_event(event,screen) {
+                .Quit => { return }
+                .Redraw => redraw = true
+                .Continue => {}
+            }
+        }
+    }
+}

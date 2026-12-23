@@ -1,0 +1,137 @@
+namespace batatui
+
+priv fn two(v: u64) -> str { if v < 10 { "0$v" } else { "$v" } }
+priv fn tenths(v: u64) -> str { "${v/10}.${v%10}" }
+pub fn Program.gauges(p: Program,mut b: Buffer) {
+    let a = b.area
+    let r = split(a,.Vertical,[.Length(2),.Min(0),.Length(1)],0)
+    let rows = split(r[1],.Vertical,[.Ratio(1,4),.Ratio(1,4),.Ratio(1,4),.Ratio(1,4)],0)
+    let label = cream()
+    let heading_style = Style { fg: label,add: BOLD }
+    centered(mut b,r[0],"Batatui Gauge Example",heading_style)
+    centered(mut b,r[2],"Press ENTER to start",heading_style)
+    let colors: Vec<Color> = [garnet(),rgb(0xab1843),rgb(0xc92236),rgb(0xbd492d)]
+    let titles = ["Gauge with percentage","Gauge with ratio and custom label","Gauge with ratio (no unicode)","Gauge with ratio (unicode)"]
+    let columns = min(a.w,p.ticks)
+    let slow = if p.ticks == 0 { 0u64 } else { min(1000,399+min(601,p.ticks)) }
+    for i in 0..4 {
+        let block = Block { title: titles[i].clone(),borders: 0,title_alignment: .Center,style: fg(label),padding: Padding { top: 1,bottom: 1 } }
+        block.render(rows[i],mut b)
+        let g = Gauge { ratio: slow.to_f64()/1000.0, gauge_style: fg(colors[i]), unicode: i == 3 }
+        if i == 0 { g.ratio = (columns*100/a.w).to_f64()/100.0 }
+        else if i == 1 {
+            g.ratio = columns.to_f64()/a.w.to_f64()
+            let v = (columns.to_f64()*1000.0/a.w.to_f64()).round_ties_even().to_u64()
+            g.label = .Some(span("${tenths(v)}/100",Style { fg: label,add: ITALIC|BOLD }))
+        } else { g.label = .Some(plain("${tenths(slow)}%")) }
+        g.render(block.inner(rows[i]),mut b)
+    }
+}
+pub fn Program.scroll_demo(p: Program,mut b: Buffer) {
+    let a = b.area
+    let cs = split(a,.Vertical,[.Min(1),.Percentage(25),.Percentage(25),.Percentage(25),.Percentage(25)],0)
+    let value = "Veeeeeeeeeeeeeeeery    loooooooooooooooooong   striiiiiiiiiiiiiiiiiiiiiiiiiing.   "
+    let long_line = repeat(value,a.w/value.len()+4)
+    let content = Text {}
+    for _ in 0..2 {
+        content.lines.push(line("This is a line "))
+        content.lines.push(rich([span("This is a line   ",fg(coral()))]))
+        content.lines.push(rich([span("This is a line",Style { bg: wine() })]))
+        content.lines.push(rich([span("This is a longer line",mods(CROSSED_OUT))]))
+        content.lines.push(line(long_line))
+        content.lines.push(rich([span("This is a line",Style { fg: .Reset,bg: .Reset,remove: 511 })]))
+        content.lines.push(rich([plain("Masked text: "),span(masked("password","*"),fg(coral()))]))
+    }
+    b.label(cs[0],"Use h j k l or ◄ ▲ ▼ ► to scroll ",.Center,mods(BOLD))
+    let titles = ["Vertical scrollbar with arrows","Vertical scrollbar without arrows, without track symbol and mirrored",
+        "Horizontal scrollbar with only begin arrow & custom thumb symbol","Horizontal scrollbar without arrows & custom thumb and track symbol"]
+    for i in 0..4 {
+        let block = Block { style: fg(muted()),title_style: mods(BOLD),title: titles[i].clone() }
+        let r = cs[i+1]
+        block.render(r,mut b)
+        Paragraph { content: content.clone(),scroll_x: if i >= 2 { p.m } else { 0 },scroll_y: if i < 2 { p.n } else { 0 } }.render(block.inner(r),mut b)
+    }
+    let vs = ScrollbarState { length: 14,position: p.n }
+    let hs = ScrollbarState { length: long_line.len()+1,position: p.m }
+    Scrollbar { begin: plain("↑"),end: plain("↓") }.render(cs[1],mut b,vs)
+    Scrollbar { orientation: .VerticalLeft,begin: plain(""),end: plain(""),track: plain("") }.render(cs[2].inner(0,1),mut b,vs)
+    Scrollbar { orientation: .HorizontalBottom,begin: plain("◄"),end: plain(""),thumb: plain("🬋"),track: plain("═") }.render(cs[3].inner(1,0),mut b,hs)
+    Scrollbar { orientation: .HorizontalBottom,begin: plain("◄"),end: plain("►"),thumb: plain("░"),track: plain("─") }.render(cs[4].inner(1,0),mut b,hs)
+}
+pub fn Program.scroll_key(mut p: Program,key: str) {
+    match key {
+        "j" | "\x1b[B" => p.n = min(65535,p.n+1)
+        "k" | "\x1b[A" => p.n = sub(p.n,1)
+        "h" | "\x1b[D" => p.m = sub(p.m,1)
+        "l" | "\x1b[C" => p.m = min(65535,p.m+1)
+        _ => {}
+    }
+}
+priv fn month_shift(date: std.time.Date,forward: bool) -> std.time.Date {
+    let first = std.time.days_from_civil(date)-date.day.to_i64()+1
+    let other = std.time.civil_from_days(first+if forward { 32 } else { -1 })
+    let last = std.time.days_in_month(other.year,other.month)
+    let n = std.time.days_from_civil(other)-other.day.to_i64()
+    std.time.civil_from_days(n+min(date.day.to_u64(),last.to_u64()).to_i64())
+}
+pub fn Program.calendar_key(mut p: Program,key: str) {
+    if key == "s" { p.n = (p.n+1)%6; return }
+    let .Some(d) = p.date else { return }
+    let days = std.time.days_from_civil(d)
+    p.date = .Some(match key {
+        "j" | "\x1b[B" => std.time.civil_from_days(days+7)
+        "k" | "\x1b[A" => std.time.civil_from_days(days-7)
+        "h" | "\x1b[D" => std.time.civil_from_days(days-1)
+        "l" | "\x1b[C" => std.time.civil_from_days(days+1)
+        "n" | "\t" => month_shift(d,true)
+        "p" | "\x1b[Z" => month_shift(d,false)
+        _ => d
+    })
+}
+pub fn Program.year(mut p: Program,mut b: Buffer,today: std.time.Date) {
+    let d = p.date ?? today
+    p.date = .Some(d)
+    let styles = ["Default","Show Surrounding","Show Weekdays Header","Show Surrounding and Weekdays Header","Show Month Header","Show Month Header and Weekdays Header"]
+    let style = p.n%6
+    let r = split(b.area,.Vertical,[.Length(3),.Fill(1)],0)
+    let iso = "${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())}"
+    let header = Text { lines: [rich([span("Calendar Example",mods(BOLD))]),
+        line("<q> Quit | <s> Change Style | <n> Next Month | <p> Previous Month, <hjkl> Move"),
+        line("Current date: $iso | Current style: ${styles[style]}")] }
+    for i in 0..3 { header.lines[i].alignment = .Some(.Center); header.lines[i].render(r[0].row(i),mut b) }
+    let store = CalendarEventStore {}
+    store.add(today,Style { add: BOLD,bg: garnet() })
+    let first = std.time.date(d.year,1,1) ?? d
+    let start = first
+    let days: Vec<u64> = [1,2,22,1,4,21,0,0,22,0,0,21,1]
+    let holiday = Style { fg: coral(),add: UNDERLINED }
+    let season = Style { fg: peach(),bg: .Black,add: UNDERLINED }
+    for i in 0..13 {
+        let day = std.time.days_from_civil(start)
+        if days[i] != 0 { store.add(std.time.civil_from_days(day+days[i].to_i64()-1),if i%3 == 2 { season } else { holiday }) }
+        if i == 3 { store.add(std.time.civil_from_days(day+21),holiday) }
+        if i == 11 { store.add(std.time.civil_from_days(day+22),holiday); store.add(std.time.civil_from_days(day+30),holiday) }
+        start = month_shift(start,true)
+    }
+    store.add(d,Style { fg: cream(),bg: scarlet(),add: BOLD })
+    let rows = split(r[1].inner(1,1),.Vertical,[.Ratio(1,3),.Ratio(1,3),.Ratio(1,3)],0)
+    start = first
+    for row_area in rows {
+        let cols = split(row_area,.Horizontal,[.Ratio(1,4),.Ratio(1,4),.Ratio(1,4),.Ratio(1,4)],0)
+        for col in cols {
+            let green = Style { fg: peach(),add: BOLD }
+            let month = Monthly { date: start,events: store.clone(),month_header: .Some(if style == 4 { green } else { Style {} }),
+                style: Style { add: BOLD,bg: wine() } }
+            if style == 1 || style == 3 { month.surrounding = .Some(mods(DIM)) }
+            if style == 2 || style == 3 { month.weekdays = .Some(green) }
+            if style == 5 { month.weekdays = .Some(Style { fg: .LightYellow,add: BOLD|DIM }) }
+            month.render(col,mut b)
+            start = month_shift(start,true)
+        }
+    }
+}
+test "month changes clamp dates at leap day" {
+    let jan = std.time.date(2024,1,31)?
+    assert month_shift(jan,true).day == 29
+    assert month_shift(jan,false).year == 2023
+}

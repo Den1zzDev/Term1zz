@@ -1,3 +1,5 @@
 /term1zz
 bin/
 *.tar.gz
+/.blood/
+/commercial/

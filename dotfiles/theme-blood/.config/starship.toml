@@ -1,0 +1,45 @@
+"$schema" = 'https://starship.rs/config-schema.json'
+
+format = """
+[╭─](overlay)$os$directory$git_branch$git_status$cmd_duration
+[╰─](overlay)$character"""
+
+palette = "blood"
+
+[palettes.blood]
+accent = "#eb263e"
+ruby = "#ff6e60"
+bone = "#f4e8ea"
+ash = "#c4a0a6"
+overlay = "#764850"
+ember = "#ff844a"
+amber = "#ffb478"
+clot = "#2e1218"
+
+[os]
+disabled = false
+style = "bg:none fg:accent"
+
+[directory]
+style = "bold fg:bone"
+truncation_length = 4
+truncate_to_repo = true
+
+[git_branch]
+symbol = " "
+style = "fg:ruby"
+format = "on [$symbol$branch]($style) "
+
+[git_status]
+style = "fg:ember"
+format = "([$all_status$ahead_behind]($style) )"
+
+[cmd_duration]
+min_time = 1500
+style = "fg:amber"
+format = "took [$duration]($style)"
+
+[character]
+success_symbol = "[❯](bold fg:accent)"
+error_symbol = "[❯](bold fg:ruby)"
+vimcmd_symbol = "[❮](bold fg:amber)"

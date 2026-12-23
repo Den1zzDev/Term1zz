@@ -1,0 +1,216 @@
+namespace batatui
+
+pub const TOP: u64 = 1
+pub const RIGHT: u64 = 2
+pub const BOTTOM: u64 = 4
+pub const LEFT: u64 = 8
+pub const ALL: u64 = 15
+@derive(Copy, Eq)
+pub enum BorderType {
+    Plain, Rounded, Thick, Double, QuadrantInside, QuadrantOutside, ProportionalWide,
+    ProportionalTall, Solid, LightDoubleDashed, HeavyDoubleDashed, LightTripleDashed,
+    HeavyTripleDashed, LightQuadrupleDashed, HeavyQuadrupleDashed, OneEighthWide, OneEighthTall, Empty
+}
+priv fn border_set(kind: BorderType) -> str {
+    match kind {
+        .Plain => "┌┐└┘││──"
+        .Rounded => "╭╮╰╯││──"
+        .Thick => "┏┓┗┛┃┃━━"
+        .Double => "╔╗╚╝║║══"
+        .QuadrantInside => "▗▖▝▘▐▌▄▀"
+        .QuadrantOutside => "▛▜▙▟▌▐▀▄"
+        .ProportionalWide => "▄▄▀▀██▄▀"
+        .ProportionalTall => "██████▀▄"
+        .OneEighthWide => "▁▁▔▔▏▕▁▔"
+        .OneEighthTall => "▕▏▕▏▕▏▔▁"
+        .Empty => "        "
+        .Solid => "████████"
+        .LightDoubleDashed => "┌┐└┘╎╎╌╌"
+        .HeavyDoubleDashed => "┏┓┗┛╏╏╍╍"
+        .LightTripleDashed => "┌┐└┘┆┆┄┄"
+        .HeavyTripleDashed => "┏┓┗┛┇┇┅┅"
+        .LightQuadrupleDashed => "┌┐└┘┊┊┈┈"
+        .HeavyQuadrupleDashed => "┏┓┗┛┋┋┉┉"
+    }
+}
+pub struct BorderSet {
+    pub top_left: str, pub top_right: str, pub bottom_left: str, pub bottom_right: str
+    pub left: str, pub right: str, pub top: str, pub bottom: str
+}
+pub fn BorderSet.from_kind(kind: BorderType) -> BorderSet {
+    let source = border_set(kind)
+    let parts: Vec<str> = []
+    let i: u64 = 0
+    while i < source.len() {
+        let j = std.text.next_grapheme(source,i)
+        parts.push(source[i..j].clone())
+        i = j
+    }
+    BorderSet {
+        top_left: parts[0].clone(), top_right: parts[1].clone()
+        bottom_left: parts[2].clone(), bottom_right: parts[3].clone()
+        left: parts[4].clone(), right: parts[5].clone()
+        top: parts[6].clone(), bottom: parts[7].clone()
+    }
+}
+@derive(Copy)
+pub struct Padding {
+    pub left: u64 = 0, pub right: u64 = 0, pub top: u64 = 0, pub bottom: u64 = 0
+}
+pub struct Shadow {
+    pub dx: i64 = 1, pub dy: i64 = 1
+    pub style: Style = Style {}
+    pub symbol: str = ""
+    pub dimmed: bool = false
+}
+pub fn Shadow.render(s: Shadow, area: Rect, mut b: Buffer) {
+    let x = std.num.max(0i64,area.x.to_i64()+s.dx).to_u64()
+    let y = std.num.max(0i64,area.y.to_i64()+s.dy).to_u64()
+    let r = rect(x,y,area.w,area.h).intersection(b.area)
+    for yy in r.y..r.bottom() {
+        for xx in r.x..r.right() {
+            if area.contains(xx,yy) { continue }
+            let i = b.index(xx,yy)
+            let st = b.cells[i].style.patch(s.style)
+            if s.dimmed {
+                st.add |= DIM
+                st.bg = match st.bg {
+                    .Rgb(red,g,blue) => .Rgb(red/2,g/2,blue/2)
+                    _ => .Black
+                }
+            }
+            b.cells[i].style = st
+            if !s.symbol.is_empty() { b.set(xx,yy,s.symbol,st) }
+        }
+    }
+}
+pub struct Block {
+    pub title: str = ""
+    pub titles: Vec<Line> = []
+    pub bottom_titles: Vec<Line> = []
+    pub title_style: Style = Style {}
+    pub borders: u64 = ALL
+    pub kind: BorderType = .Plain
+    pub custom: Option<BorderSet> = .None
+    pub title_alignment: Alignment = .Left
+    pub merge: MergeStrategy = .Replace
+    pub style: Style = Style {}
+    pub border_style: Style = Style {}
+    pub padding: Padding = Padding {}
+    pub shadow: Option<Shadow> = .None
+}
+priv fn bit(bits: u64, mask: u64) -> u64 { if bits & mask == 0 { 0 } else { 1 } }
+pub fn Block.inner(block: Block, area: Rect) -> Rect {
+    let p = block.padding
+    let l = p.left+bit(block.borders,LEFT)
+    let r = p.right+bit(block.borders,RIGHT)
+    let top = !block.title.is_empty() || !block.titles.is_empty()
+    let t = p.top+if top { 1 } else { bit(block.borders,TOP) }
+    let bot = p.bottom+if !block.bottom_titles.is_empty() { 1 } else { bit(block.borders,BOTTOM) }
+    rect(area.x+min(l,area.w),area.y+min(t,area.h),sub(area.w,l+r),sub(area.h,t+bot))
+}
+priv fn Block.draw_titles(block: Block, lines: Vec<Line>, r: Rect, mut b: Buffer) {
+    // Overlap is resolved by drawing left, then center, then right titles.
+    let centered: u64 = 0
+    for l in lines {
+        if (l.alignment ?? block.title_alignment) == .Center { centered += l.width()+1 }
+    }
+    centered = sub(centered,1)
+    for align in [Alignment.Left,Alignment.Center,Alignment.Right] {
+        let offset: u64 = if align == .Center { sub(r.w,centered)/2 } else { 0 }
+        let crop: u64 = if align == .Center { sub(centered,r.w)/2 } else { 0 }
+        for i in 0..lines.len() {
+            if offset >= r.w { break }
+            let index = if align == .Right { lines.len()-1-i } else { i }
+            if (lines[index].alignment ?? block.title_alignment) != align { continue }
+            let l = lines[index].clone()
+            let w = sub(min(r.w-offset,l.width()),crop)
+            let x = if align == .Right { r.w-offset-w } else { offset }
+            let a = rect(r.x+x,r.y,w,r.h)
+            if align == .Center && centered > r.w {
+                l.alignment = if crop > 0 { .Some(.Right) } else { .Some(.Left) }
+                crop = sub(crop,w+1)
+            }
+            b.paint(a,block.title_style)
+            l.render(a,mut b)
+            offset += w+1
+        }
+    }
+}
+priv fn Block.edge(block: Block, mut b: Buffer, x: u64, y: u64, symbol: str) {
+    let i = b.index(x,y)
+    if b.cells[i].occupied && block.merge != .Replace {
+        let merged = merge_symbol(b.cells[i].symbol,symbol,block.merge)
+        b.set(x,y,merged,block.border_style)
+    } else { b.set(x,y,symbol,block.border_style) }
+}
+pub fn Block.render(block: Block, area: Rect, mut b: Buffer) {
+    let r = b.area.intersection(area)
+    if r.empty() { return }
+    if block.shadow is .Some(sh) { sh.render(r,mut b) }
+    b.paint(r,block.style)
+    let symbols = block.custom.clone() ?? BorderSet.from_kind(block.kind)
+    let sides = block.borders
+    let x = r.right()-1
+    let y = r.bottom()-1
+    let inset = if block.merge == .Replace { 0u64 } else { sides }
+    let y0 = r.y+bit(inset,TOP)
+    let y1 = r.bottom()-bit(inset,BOTTOM)
+    let x0 = r.x+bit(inset,LEFT)
+    let x1 = r.right()-bit(inset,RIGHT)
+    if sides & LEFT != 0 {
+        for j in y0..y1 { block.edge(mut b,r.x,j,symbols.left) }
+    }
+    if sides & TOP != 0 {
+        for i in x0..x1 { block.edge(mut b,i,r.y,symbols.top) }
+    }
+    if sides & RIGHT != 0 {
+        for j in y0..y1 { block.edge(mut b,x,j,symbols.right) }
+    }
+    if sides & BOTTOM != 0 {
+        for i in x0..x1 { block.edge(mut b,i,y,symbols.bottom) }
+    }
+    // Preserve the corner order when a one-row or one-column area collapses.
+    if sides & 6 == 6 { block.edge(mut b,x,y,symbols.bottom_right) }
+    if sides & 3 == 3 { block.edge(mut b,x,r.y,symbols.top_right) }
+    if sides & 12 == 12 { block.edge(mut b,r.x,y,symbols.bottom_left) }
+    if sides & 9 == 9 { block.edge(mut b,r.x,r.y,symbols.top_left) }
+    let dx = bit(sides,LEFT)
+    let title = rect(r.x+dx,r.y,sub(r.w,dx+bit(sides,RIGHT)),1)
+    if block.title.is_empty() {
+        block.draw_titles(block.titles,title,mut b)
+    } else {
+        let lines: Vec<Line> = [line(block.title)]
+        for l in block.titles { lines.push(l.clone()) }
+        block.draw_titles(lines,title,mut b)
+    }
+    block.draw_titles(block.bottom_titles,Rect { y: r.bottom()-1, ..title },mut b)
+}
+pub struct Fill { pub symbol: str, pub style: Style = Style {} }
+pub fn Fill.render(fill: Fill, area: Rect, mut b: Buffer) {
+    let r = b.area.intersection(area)
+    let row = repeat(fill.symbol,r.w/max(1,width(fill.symbol)))
+    for i in 0..r.h { let _ = b.write(r.row(i),row,fill.style) }
+}
+test "border junction and shadow clipping" {
+    assert merge_symbol("│","┏",.Exact) == "┢"
+    assert merge_symbol("┘","╔",.Fuzzy) == "╬"
+    let r = rect(0,0,9,3)
+    let b = Buffer.new(r)
+    Block { title: "Hi", shadow: .Some(Shadow { symbol: "▓" }) }.render(r,mut b)
+    assert b.plain() == "┌Hi─────┐\n│       │\n└───────┘\n"
+}
+test "custom borders group each alignment independently" {
+    let r = rect(0,0,15,3)
+    let b = Buffer.new(r)
+    let symbols = BorderSet.from_kind(.Empty)
+    symbols.top = "-"
+    symbols.bottom = "."
+    let c = line("C")
+    c.alignment = .Some(.Center)
+    let d = line("D")
+    d.alignment = .Some(.Right)
+    Block { title: "A", titles: [line("B"),c.clone(),d.clone(),d.clone()],
+        bottom_titles: [c.clone(),c.clone()], custom: .Some(move symbols) }.render(r,mut b)
+    assert b.plain() == " A-B---C---D-D \n               \n .....C.C..... \n"
+}

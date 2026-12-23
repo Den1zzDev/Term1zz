@@ -1,0 +1,129 @@
+namespace batatui
+
+/// Custom glyphs run from empty to full in eighths of a cell.
+pub enum BarSet { NineLevels, ThreeLevels, Custom([str; 9]) }
+pub fn BarSet.symbol(set: BarSet, n: u64) -> str {
+    if set is .Custom(chars) { return chars[min(n,8)].clone() }
+    if set is .ThreeLevels {
+        if n < 2 { return " " }
+        if n < 7 { return "▄" }
+        return "█"
+    }
+    match n {
+        0 => " ", 1 => "▁", 2 => "▂", 3 => "▃", 4 => "▄",
+        5 => "▅", 6 => "▆", 7 => "▇", _ => "█"
+    }
+}
+priv fn block_symbol(n: u64) -> str {
+    match n {
+        0 => " ", 1 => "▏", 2 => "▎", 3 => "▍", 4 => "▌",
+        5 => "▋", 6 => "▊", 7 => "▉", _ => "█"
+    }
+}
+pub struct Gauge {
+    pub ratio: f64
+    pub style: Style = Style {}
+    pub gauge_style: Style = Style {}
+    pub label: Option<Span> = .None
+    pub unicode: bool = false
+}
+pub fn Gauge.render(g: Gauge, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    if a.empty() { return }
+    let ratio = std.num.clamp(g.ratio,0.0,1.0)
+    let label = g.label.clone() ?? plain("${(ratio*100.0).round().to_u64()}%")
+    let w = min(a.w,width(label.content))
+    let x = a.x+(a.w-w)/2
+    let y = a.y+a.h/2
+    let fill = a.w.to_f64()*ratio
+    let n = if g.unicode { fill.to_u64() } else { fill.round().to_u64() }
+    let s = g.gauge_style
+    b.paint(a,g.style.patch(s))
+    let fg_color = if s.fg == .Inherit { Color.Reset } else { s.fg }
+    let bg_color = if s.bg == .Inherit { Color.Reset } else { s.bg }
+    for j in a.y..a.bottom() {
+        for i in a.x..a.x+n {
+            if j == y && i >= x && i <= x+w {
+                b.set(i,j," ",Style { fg: bg_color, bg: fg_color })
+            } else { b.set(i,j,"█",Style { fg: fg_color, bg: bg_color }) }
+        }
+        if g.unicode && n < a.w {
+            b.set(a.x+n,j,block_symbol(((fill-n.to_f64())*8.0).round().to_u64()),Style {})
+        }
+    }
+    let _ = b.write(rect(x,y,w,1),label.content,label.style)
+}
+pub struct LineGauge {
+    pub ratio: f64
+    pub label: Option<Line> = .None
+    pub style: Style = Style {}
+    pub filled: Style = Style {}
+    pub unfilled: Style = Style {}
+    pub full: str = "─"
+    pub empty: str = "─"
+}
+pub fn LineGauge.render(g: LineGauge, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    if a.empty() { return }
+    let ratio = std.num.clamp(g.ratio,0.0,1.0)
+    b.paint(a,g.style)
+    let percent = "${(ratio*100.0).round_ties_even().to_u64()}%"
+    let label = g.label.clone() ?? line("${repeat(" ",sub(4,percent.len()))}$percent")
+    label.render(a,mut b)
+    let start = min(a.right(),a.x+label.width()+1)
+    let end = start+((a.right()-start).to_f64()*ratio).to_u64()
+    for x in start..a.right() {
+        if x < end { b.set(x,a.y,g.full,g.filled) } else { b.set(x,a.y,g.empty,g.unfilled) }
+    }
+}
+@derive(Copy)
+pub struct SparklineBar { pub value: Option<u64>, pub style: Style = Style {} }
+pub struct Sparkline {
+    pub symbols: BarSet = .NineLevels
+    pub data: Vec<SparklineBar> = []
+    pub maximum: Option<u64> = .None
+    pub rtl: bool = false
+    pub style: Style = Style {}
+    pub absent_style: Style = Style {}
+    pub absent_symbol: str = " "
+}
+pub fn Sparkline.render(s: Sparkline, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    let peak: u64 = 0
+    for bar in s.data { peak = max(peak,bar.value ?? 0) }
+    peak = s.maximum ?? peak
+    for i in 0..min(s.data.len(),a.w) {
+        let x = if s.rtl { a.right()-1-i } else { a.x+i }
+        let bar = s.data[i]
+        let ticks = scale_ticks(bar.value ?? 0,peak,a.h)
+        for dy in 0..a.h {
+            let y = a.bottom()-1-dy
+            if bar.value.is_none() { b.set(x,y,s.absent_symbol,s.style.patch(s.absent_style)) }
+            else { b.set(x,y,s.symbols.symbol(sub(ticks,dy*8)),s.style.patch(bar.style)) }
+        }
+    }
+}
+test "zero peak, absent samples and fractional gauges" {
+    let a = rect(0,0,4,1)
+    let b = Buffer.new(a)
+    Sparkline { data: [SparklineBar { value: .None },SparklineBar { value: .Some(0) }], absent_symbol: "?" }.render(a,mut b)
+    assert b.plain() == "?   \n"
+    Gauge { ratio: 0.125, unicode: true, label: .Some(plain("")) }.render(a,mut b)
+    assert b.cells[0].symbol == "▌"
+}
+priv fn scale_ticks(v: u64, peak: u64, size: u64) -> u64 {
+    if peak == 0 || size == 0 { return 0 }
+    let val = min(v,peak)
+    if val <= std.u64.MAX/(8*size) { return val*8*size/peak }
+    (val.to_f64()*8.0*size.to_f64()/peak.to_f64()).to_u64()
+}
+test "sparkline supports custom glyphs and three levels" {
+    let a = rect(0,0,9,2)
+    let b = Buffer.new(a)
+    let s = Sparkline { symbols: .Custom(["0","1","2","3","4","5","6","7","8"]) }
+    for i in 0..9 { s.data.push(SparklineBar { value: .Some(i) }) }
+    s.render(a.row(0),mut b)
+    s.symbols = .ThreeLevels
+    s.render(a.row(1),mut b)
+    assert b.plain() == "012345678\n  ▄▄▄▄▄██\n"
+}

@@ -1,0 +1,117 @@
+namespace batatui
+
+priv fn example_block(mut b: Buffer) {
+    let area = body(mut b,"Block Widget")
+    let a = split(area,.Horizontal,[.Percentage(33),.Percentage(33),.Percentage(33)],1)
+    Block { title: "Bordered block" }.render(a[0],mut b)
+    Block { title: "Styled block", style: Style { fg: .Blue, bg: .Black, add: BOLD|ITALIC } }.render(a[1],mut b)
+    Block { title: "Custom borders", kind: .Rounded, border_style: fg(.Red) }.render(a[2],mut b)
+}
+priv fn example_collapsed(mut b: Buffer, selected: u64) {
+    heading_at(mut b,"Block With Collapsed Borders"," (Press 'q' to quit)")
+    let area = rect(0,1,b.area.w,sub(b.area.h,1))
+    let v = split(area,.Vertical,[.Fill(1),.Fill(1),.Fill(1)],-1)
+    let h = split(v[1],.Horizontal,[.Fill(1),.Fill(1)],-1)
+    let panes = [v[0],h[0],h[1],v[2]]
+    let names = ["Top Block","Left Block","Right Block","Bottom Block"]
+    for k in 0..4 {
+        let i = (k+selected+1)%4
+        let block = Block { title: names[i].clone(), merge: .Exact }
+        if i == selected { block.kind = .Thick; block.border_style = fg(.Yellow) }
+        block.render(panes[i],mut b)
+    }
+}
+priv fn example_paragraph(mut b: Buffer) {
+    let area = body(mut b,"Paragraph Widget")
+    let a = split(area,.Horizontal,[.Percentage(50),.Percentage(50)],1)
+    let centered = text("Centered text\nwith multiple lines.\nCheck out the recipe!")
+    Paragraph { content: centered, style: fg(.White), alignment: .Center }.render(a[0],mut b)
+    let s = "Slice, layer, and bake the vegetables. "
+    let recipe = Text { lines: [
+        line("Recipe: Ratatouille"),
+        rich([span("Ingredients:",mods(BOLD))]),
+        rich([plain("Bell Peppers"),span(", Eggplant",mods(ITALIC)),span(", Tomatoes",mods(BOLD)),plain(", Onion")]),
+        rich([span("Secret Ingredient: ",mods(UNDERLINED)),span(masked("herbs de Provence","*"),fg(.Red))]),
+        rich([span("Instructions:",Style { fg: .Yellow, add: BOLD })]),
+        rich([span(repeat(s,a[1].w/s.len()+2),Style { fg: .Green, add: ITALIC })])
+    ] }
+    Paragraph { content: recipe, style: fg(.White), wrap: true, trim: true }.render(a[1],mut b)
+}
+priv fn example_shadow(mut b: Buffer) {
+    if b.area.h <= 1 { return }
+    let top = b.area.row(0)
+    Line { spans: [plain("Shadow Widget (press any key to quit)")], style: mods(BOLD), alignment: .Some(.Center) }.render(top,mut b)
+    let area = rect(0,2,b.area.w,sub(b.area.h,2))
+    let rows = split(area,.Vertical,[.Percentage(50),.Percentage(50)],1)
+    let sentence = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. "
+    let names = ["Overlay shadow","Block shadow","Symbol shadow","Dimmed shadow"]
+    for i in 0..4 {
+        let a = split(rows[i/2],.Horizontal,[.Percentage(50),.Percentage(50)],1)[i%2]
+        let blue = i == 0 || i == 3
+        let st = Style { fg: .White, bg: if blue { .Blue } else { .Inherit } }
+        let border = Block { style: st }
+        border.render(a,mut b)
+        Paragraph { content: text(repeat(sentence,a.h)), wrap: true, trim: true }.render(border.inner(a),mut b)
+        let popup = a.inner(9,4)
+        b.clear(popup)
+        let sh = Shadow {
+            dx: if i == 0 { 1 } else { 2 }
+            style: if blue { Style { bg: .DarkGray } } else { fg(.DarkGray) }
+            symbol: if i == 1 { "█" } else if i == 2 { "$" } else { "" }
+            dimmed: i == 3
+        }
+        let s = Style { fg: if i == 2 { .White } else { .Black },
+            bg: if i == 2 { .Red } else if i == 3 { .Green } else { .Yellow } }
+        Block { title: names[i].clone(), style: s, shadow: .Some(move sh) }.render(popup,mut b)
+    }
+}
+pub fn logo(small: bool) -> Text {
+    if small {
+        text("█▀▀▄ ▄▀▀▄ ▀█▀ ▄▀▀▄ ▀█▀ █  █ █\n█▀▀▄ █▀▀█  █  █▀▀█  █  █  █ █\n▀▀▀  ▀  ▀  ▀  ▀  ▀  ▀  ▀▀▀▀ ▀")
+    } else { text("▄▀▄▗▖▗▖▄▀▄\n▀ ▀▜██▛▀ ▀  BATATUI") }
+}
+priv fn example_logo(mut b: Buffer, small: bool) {
+    let r = b.area
+    let _ = b.write(r.row(0),"Powered by",Style {})
+    b.paint(rect(0,1,r.w,sub(r.h,1)),fg(coral()))
+    BatatuiLogo { small }.render(rect(0,1,r.w,sub(r.h,1)),mut b)
+}
+
+priv fn example_gauge(mut b: Buffer) {
+    if b.area.h > 2 { heading_at(mut b,"Gauge Widget"," (Press 'q' to quit)") }
+    let rows = split(b.area,.Vertical,[.Length(1),.Max(2),.Fill(1)],1)
+    Gauge { ratio: 0.8, style: mods(BOLD), gauge_style: Style { fg: .Blue, bg: .Black },
+        label: .Some(plain("Year Progress")) }.render(rows[1],mut b)
+    LineGauge { ratio: 0.42, label: .Some(line("❤️ HP")), full: "━", empty: "━",
+        filled: Style { fg: .White, bg: .Red, add: BOLD }, unfilled: Style { fg: .Gray, bg: .Black } }.render(rows[2],mut b)
+}
+priv fn example_line_gauge(mut b: Buffer, columns: u64) {
+    let a = b.area
+    let header = split(rect(0,0,a.w,min(3,a.h)),.Vertical,[.Length(1),.Min(1)],0)
+    Paragraph { content: text("LineGauge Example"), alignment: .Center, style: mods(BOLD) }.render(header[0],mut b)
+    let help = "(Press 'SPACE' to start/stop progress, 'r' to reset progress, 'q' to quit)"
+    Paragraph { content: text(help), alignment: .Center }.render(header[1],mut b)
+    let full = ["─","⣿","▰"]
+    let empty = ["─","⣿","▱"]
+    let active: Vec<u8> = [149,45,75]
+    let inactive: Vec<u8> = [58,24,25]
+    let regions = split(rect(0,3,a.w,sub(a.h,3)),.Vertical,[.Length(2),.Length(2),.Length(2)],0)
+    for i in 0..3 {
+        LineGauge { ratio: columns.to_f64()/a.w.to_f64(), full: full[i].clone(), empty: empty[i].clone(),
+            filled: fg(.Indexed(active[i])), unfilled: fg(.Indexed(inactive[i])) }.render(regions[i],mut b)
+    }
+}
+priv fn example_sparkline(mut b: Buffer, count: u64) {
+    if b.area.h > 3 { heading_at(mut b,"Sparkline Widget"," (Press 'q' to quit)") }
+    let rows = split(b.area,.Vertical,[.Length(1),.Max(2),.Fill(1),.Fill(1)],1)
+    let bars = Sparkline { maximum: .Some(10), style: fg(.Cyan) }
+    let wave = Sparkline { maximum: .Some(100), rtl: true, style: Style { fg: .Magenta, bg: .Black },
+        absent_style: fg(.Red), absent_symbol: "█" }
+    for i in 0..b.area.w {
+        bars.data.push(SparklineBar { value: .Some(i%10+1) })
+        let v = ((i.to_f64()*0.5+count.to_f64()*0.2).sin()*3.0+3.0)*10.0
+        wave.data.push(SparklineBar { value: .Some(v.round().to_u64()) })
+    }
+    bars.render(rows[1],mut b)
+    wave.render(rows[2],mut b)
+}

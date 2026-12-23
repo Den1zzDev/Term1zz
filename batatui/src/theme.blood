@@ -1,0 +1,36 @@
+namespace batatui
+
+// Application palette. Library widgets inherit their caller's colors.
+priv fn ink() -> Color { rgb(0x14090e) }
+priv fn wine() -> Color { rgb(0x290e19) }
+priv fn garnet() -> Color { rgb(0x811331) }
+priv fn scarlet() -> Color { rgb(0xe32646) }
+priv fn coral() -> Color { rgb(0xff6375) }
+priv fn peach() -> Color { rgb(0xffb49b) }
+priv fn muted() -> Color { rgb(0xc8919a) }
+priv fn cream() -> Color { rgb(0xffeee2) }
+priv fn blood_style() -> Style { Style { fg: cream(), bg: ink() } }
+priv fn active_style() -> Style { Style { fg: cream(), bg: garnet(), add: BOLD } }
+
+test "the Blood palette belongs to applications and leaves plain widgets unstyled" {
+    let a = rect(0,0,81,18)
+    let date = std.time.civil_from_days(0)
+    let basic = Terminal {}.frame(a)
+    basic.render_widget("Hello World!",a)
+    assert basic.buffer.cells[0].style == Style {}
+    let p = Program.new("minimal",0,0)
+    let f = Terminal {}.frame(a)
+    p.draw(mut f,date)
+    assert f.buffer.cells[0].style.fg == coral()
+    assert f.buffer.cells[0].style.bg == ink()
+    let demo = Program.new("demo2",0,0)
+    demo.draw(mut f,date)
+    assert f.buffer.cells[1].style.fg == coral()
+    assert f.buffer.cells[39].style.bg == garnet()
+    assert f.buffer.plain().contains("A Blood library for cooking up")
+    demo.demo2_key("l")
+    demo.draw(mut f,date)
+    assert f.buffer.cells[39].style.bg == ink()
+    assert f.buffer.cells[46].style.bg == garnet()
+    assert f.buffer.cells[f.buffer.index(2,2)].style.bg == wine()
+}

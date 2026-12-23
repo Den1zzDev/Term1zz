@@ -1,0 +1,343 @@
+namespace term1zz
+
+@derive(Copy, Eq)
+pub enum InstallMode {
+    Both
+    PackageOnly
+    ConfigOnly
+}
+
+pub fn InstallMode.cycle(m: InstallMode) -> InstallMode {
+    match m {
+        .Both => .PackageOnly
+        .PackageOnly => .ConfigOnly
+        .ConfigOnly => .Both
+    }
+}
+
+pub fn InstallMode.label(m: InstallMode, has_config: bool) -> str {
+    if !has_config {
+        return "[pkg]"
+    }
+    match m {
+        .Both => "[all]"
+        .PackageOnly => "[pkg]"
+        .ConfigOnly => "[cfg]"
+    }
+}
+
+pub fn InstallMode.short_word(m: InstallMode, has_config: bool) -> str {
+    if !has_config {
+        return "pkg"
+    }
+    match m {
+        .Both => "all"
+        .PackageOnly => "pkg"
+        .ConfigOnly => "cfg"
+    }
+}
+
+pub fn InstallMode.describe(m: InstallMode, has_config: bool) -> str {
+    if !has_config {
+        return "package only"
+    }
+    match m {
+        .Both => "package and config"
+        .PackageOnly => "package only"
+        .ConfigOnly => "config only"
+    }
+}
+
+pub struct Selection {
+    pub item: Item
+    pub mode: InstallMode
+}
+
+pub struct ScriptAction {
+    pub name: str
+    pub script: str
+}
+
+@derive(Copy)
+pub struct ConfigCounts {
+    pub link: u64 = 0
+    pub update: u64 = 0
+    pub keep: u64 = 0
+    pub backup: u64 = 0
+    pub skip: u64 = 0
+}
+
+pub struct Plan {
+    pub distro_info: DistroInfo
+    pub active_theme_name: str = ""
+    pub packages_to_pm: Vec<str> = []
+    pub configs_to_link: Vec<str> = []
+    pub config_plan: Vec<PlanItem> = []
+    pub custom_scripts: Vec<ScriptAction> = []
+    pub warnings: Vec<str> = []
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
+}
+
+pub fn Plan.config_counts(p: Plan) -> ConfigCounts {
+    let counts = ConfigCounts {}
+    for it in p.config_plan {
+        match resolve_action(it, p.conflict) {
+            .Link => { counts.link += 1 }
+            .Update => { counts.update += 1 }
+            .Keep => { counts.keep += 1 }
+            .Backup => { counts.backup += 1 }
+            .Skip => { counts.skip += 1 }
+        }
+    }
+    counts
+}
+
+@derive(Copy)
+pub struct PlanOptions {
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
+}
+
+pub fn default_selections(items: Vec<Item>, preferred_theme: str) -> Vec<Selection> {
+    let selections = []
+    for it in items {
+        let is_selected = if it.category == .Themes && !preferred_theme.is_empty() {
+            it.id == preferred_theme
+        } else {
+            it.default_selected
+        }
+        if is_selected {
+            let mode: InstallMode = if it.has_config() { .Both } else { .PackageOnly }
+            selections.push(Selection { item: it.clone(), mode: mode })
+        }
+    }
+    selections
+}
+
+pub fn cache_config_packages(cfg_mgr: ConfigManager, pkg_names: Vec<str>, mut warnings: Vec<str>) -> Map<str, Vec<PlanItem>> needs { std.sys.Fs } {
+    let cache = Map.new()
+    let seen = Set.new()
+    for pkg in pkg_names {
+        if !seen.contains(pkg) {
+            let _ = seen.insert(pkg.clone())
+            let planned = cfg_mgr.plan_package(pkg) catch {
+                std.sys.IoError { path, .. } => {
+                    warnings.push("failed planning dotfiles for ${pkg}: ${path}")
+                    []
+                }
+            }
+            cache.insert(pkg.clone(), planned)
+        }
+    }
+    cache
+}
+
+pub fn build_plan(d: DistroInfo, cfg_mgr: ConfigManager, selections: Vec<Selection>, run_mode: RunMode) -> Plan needs { std.sys.Fs } {
+    let pkg_names = []
+    for sel in selections {
+        if (sel.mode == .Both || sel.mode == .ConfigOnly) && sel.item.has_config() {
+            pkg_names.push(sel.item.stow_package.clone())
+        }
+    }
+    let extra_warnings = []
+    let cache = cache_config_packages(cfg_mgr, pkg_names, mut extra_warnings)
+    let plan = build_plan_from_cache(d, cache, selections, PlanOptions { run_mode: run_mode, conflict: cfg_mgr.conflict })
+    for w in extra_warnings {
+        plan.warnings.push(w.clone())
+    }
+    plan
+}
+
+pub fn build_plan_from_cache(d: DistroInfo, stow_cache: Map<str, Vec<PlanItem>>, selections: Vec<Selection>, opts: PlanOptions) -> Plan {
+    let plan = Plan {
+        distro_info: d.clone()
+        run_mode: opts.run_mode
+        conflict: opts.conflict
+    }
+
+    let seen_pkgs = Set.new()
+    let regular = Vec.with_capacity(selections.len())
+    let theme_sel: Option<Selection> = .None
+
+    for sel in selections {
+        if sel.item.category == .Themes {
+            theme_sel = .Some(sel.clone())
+        } else {
+            regular.push(sel.clone())
+        }
+    }
+
+    // Active theme runs last so its tailored configs override base tool configs.
+    if theme_sel is .Some(ts) {
+        plan.active_theme_name = ts.item.name.clone()
+        regular.push(ts)
+    }
+
+    let target_index: Map<str, u64> = Map.new()
+    let deduped: Vec<PlanItem> = []
+    let seen_configs = Set.new()
+
+    for sel in regular {
+        let do_pkg = sel.mode == .Both || sel.mode == .PackageOnly
+        let do_cfg = sel.mode == .Both || sel.mode == .ConfigOnly
+
+        if do_pkg {
+            let pkg_opt = sel.item.package_for(d.pm)
+            let found = pkg_opt.is_some()
+            if pkg_opt is .Some(pkg) {
+                if !seen_pkgs.contains(pkg) {
+                    let _ = seen_pkgs.insert(pkg.clone())
+                    plan.packages_to_pm.push(pkg)
+                }
+            } else if sel.item.custom_script.is_empty() && sel.item.category != .Themes {
+                plan.warnings.push("${sel.item.name} has no native package for ${d.pm.as_str()}")
+            }
+            if !sel.item.custom_script.is_empty() && !(sel.item.custom_script_fallback && found) {
+                plan.custom_scripts.push(ScriptAction {
+                    name: sel.item.name.clone()
+                    script: sel.item.custom_script.clone()
+                })
+            }
+        }
+
+        if do_cfg && sel.item.has_config() {
+            let pkg_name = sel.item.stow_package.clone()
+            if !seen_configs.contains(pkg_name) {
+                let _ = seen_configs.insert(pkg_name.clone())
+                plan.configs_to_link.push(pkg_name.clone())
+                match stow_cache.lookup(pkg_name) {
+                    .Some(planned) => {
+                        // Inline single-pass deduplication avoids an intermediate all_items Vec.
+                        for it in planned {
+                            match target_index.lookup(it.target_path) {
+                                .Some(idx) => { deduped[idx] = it.clone() }
+                                .None => {
+                                    target_index.insert(it.target_path.clone(), deduped.len())
+                                    deduped.push(it.clone())
+                                }
+                            }
+                        }
+                    }
+                    .None => {
+                        plan.warnings.push("no cached dotfiles plan for ${pkg_name}")
+                    }
+                }
+            }
+        }
+    }
+
+    plan.config_plan = deduped
+    plan
+}
+
+priv fn push_output_lines(bytes: Vec<u8>, prefix: str, mut logs: Vec<str>) {
+    let text = std.text.from_utf8(bytes) ?? ""
+    for line in text.lines() {
+        let t = line.trim()
+        if !t.is_empty() {
+            logs.push(if prefix.is_empty() { t } else { "${prefix}${t}" })
+        }
+    }
+}
+
+priv fn check_exit_failure(status: std.sys.Exit, label: str) -> Option<str> {
+    match status {
+        .Code { code } => {
+            if code != 0 {
+                .Some("${label} exited with code ${code}")
+            } else {
+                .None
+            }
+        }
+        .Signal { number } => .Some("${label} terminated by signal ${number}")
+        .Unknown => .Some("${label} did not exit cleanly")
+    }
+}
+
+pub fn Plan.execute(p: Plan, cfg_mgr: ConfigManager, mut logs: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.os.Libc } fails { std.sys.IoError } {
+    for w in p.warnings {
+        logs.push("Warning: ${w}")
+    }
+
+    if p.run_mode == .DryRun {
+        logs.push("[DRY RUN] Simulating Term1zz setup...")
+        if !p.active_theme_name.is_empty() {
+            logs.push("[DRY RUN] Active Theme Preset: ${p.active_theme_name} (configuring terminal suite)")
+        }
+        if !p.packages_to_pm.is_empty() {
+            let cmd = p.distro_info.install_command(p.packages_to_pm)
+            logs.push("[DRY RUN] Would execute package install: ${std.text.join(cmd, " ")}")
+        }
+        for item in p.config_plan {
+            let eff = resolve_action(item, p.conflict)
+            logs.push("[DRY RUN] Config action ${eff.as_str()}: ${item.source_path} -> ${item.target_path}")
+        }
+        for sa in p.custom_scripts {
+            logs.push("[DRY RUN] Would execute custom hook for ${sa.name}")
+        }
+        logs.push("[DRY RUN] Complete. No changes made.")
+        return
+    }
+
+    if !p.active_theme_name.is_empty() {
+        logs.push("Applying ${p.active_theme_name} suite theme across terminal utilities...")
+    }
+
+    if !p.packages_to_pm.is_empty() {
+        let parts = p.distro_info.install_command(p.packages_to_pm)
+        if !parts.is_empty() {
+            logs.push("Running package manager: ${std.text.join(parts, " ")}")
+            let cmd = std.sys.argv_command(parts)
+            let out = std.sys.run_bytes(cmd, 1048576)?
+            push_output_lines(out.stdout, "", mut logs)
+            push_output_lines(out.stderr, "", mut logs)
+            if check_exit_failure(out.status, "package installation") is .Some(msg) {
+                fail std.sys.IoError { kind: .Other { code: 1 }, path: msg }
+            }
+            logs.push("Package installation completed.")
+        }
+    }
+
+    if !p.config_plan.is_empty() {
+        let c = p.config_counts()
+        logs.push("Configs: ${c.link} new, ${c.update} updated, ${c.keep} kept, ${c.backup} backup+replace, ${c.skip} already linked.")
+        let apply_mgr = ConfigManager { conflict: p.conflict, run_mode: p.run_mode, ..cfg_mgr.clone() }
+        apply_mgr.apply(p.config_plan)?
+        if c.backup > 0 {
+            logs.push("Backups saved under ${cfg_mgr.backup_dir} (see manifest.tsv).")
+        }
+        logs.push("Configurations applied successfully.")
+    }
+
+    let hook_warnings: u64 = 0
+    for sa in p.custom_scripts {
+        logs.push("Executing setup hook: ${sa.name}...")
+        let argv: Vec<str> = ["sh", "-c", sa.script.clone()]
+        let cmd = std.sys.argv_command(argv)
+        let out = std.sys.run_bytes(cmd, 262144) catch {
+            std.sys.IoError { path, .. } => {
+                hook_warnings += 1
+                logs.push("Warning: setup hook for ${sa.name} failed to start: ${path}")
+                continue
+            }
+        }
+        push_output_lines(out.stdout, "  ", mut logs)
+        push_output_lines(out.stderr, "  ", mut logs)
+        match check_exit_failure(out.status, "setup hook for ${sa.name}") {
+            .Some(msg) => {
+                hook_warnings += 1
+                logs.push("Warning: ${msg}")
+            }
+            .None => {
+                logs.push("Completed setup hook for ${sa.name}.")
+            }
+        }
+    }
+
+    if hook_warnings > 0 {
+        logs.push("Term1zz completed with ${hook_warnings} hook warning(s).")
+    } else {
+        logs.push("All Term1zz operations completed successfully!")
+    }
+}

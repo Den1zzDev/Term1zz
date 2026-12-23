@@ -1,0 +1,115 @@
+namespace batatui
+
+pub fn Program.table_key(mut p: Program,key: str) {
+    match key {
+        "j" | "\x1b[B" => p.n = (p.n+1)%20
+        "k" | "\x1b[A" => p.n = (p.n+19)%20
+        "l" | "\x1b[C" => p.selection.next_column()
+        "h" | "\x1b[D" => p.selection.previous_column()
+        "L" | "\x1b[1;2C" => p.m = (p.m+1)%4
+        "H" | "\x1b[1;2D" => p.m = (p.m+3)%4
+        _ => {}
+    }
+}
+priv fn contacts(seed: u64) -> Vec<(str,str,str)> {
+    let first = ["Ada","Amari","Anya","Bao","Caleb","Dara","Eli","Farah","Grace","Hector","Inez","Jamal","Jo","Kai","Lucy","Mika","Nadia","Oscar","Ravi","Zoe"]
+    let last = ["Hale","Silva","Martin","Jones","Wu","Kim","Rios","Thomas","Blake","Patel"]
+    let street = ["Oak Street","Elm Avenue","Baker Street","Lake Drive","Church Road"]
+    let city = ["Albany, NY 12201","Austin, TX 78701","Portland, OR 97201","Boise, ID 83701","Madison, WI 53703"]
+    let out: Vec<(str,str,str)> = []
+    for i in 0..20 {
+        let f = first[i]
+        let z = (i+seed%100)%100
+        let l = last[(z*7)%10]
+        let n = 10+(z*173)%900
+        out.push(("$f $l","$n ${street[z%5]}\n${city[(z*3)%5]}","$f.$l@example.org"))
+    }
+    out
+}
+pub fn Program.contacts_view(mut p: Program,mut b: Buffer) {
+    let header_colors: Vec<u64> = [0x811331,0x753120,0x71234c,0x6a101a]
+    let accent_colors: Vec<u64> = [0xff6375,0xffb49b,0xff91ba,0xff5045]
+    let cell_colors: Vec<u64> = [0xe32646,0xf8723b,0xd95192,0xdc2626]
+    let accent = rgb(accent_colors[p.m%4])
+    let areas = split(b.area,.Vertical,[.Min(5),.Length(4)],0)
+    let base = Style { fg: cream(),bg: ink() }
+    let head = row(["Name","Address","Email"])
+    head.style = Style { fg: base.fg,bg: rgb(header_colors[p.m%4]) }
+    let data = contacts(p.seed)
+    let rows: Vec<Row> = []
+    let w: u64 = 0
+    let x: u64 = 0
+    let y: u64 = 0
+    for i in 0..data.len() {
+        let (name,address,email) = data[i].clone()
+        w = max(w,width(name))
+        for part in address.split("\n") { x = max(x,width(part)) }
+        y = max(y,width(email))
+        let rr = row(["\n$name\n","\n$address\n","\n$email\n"])
+        rr.height = 4
+        if i == 3 { rr.cells[1] = TableCell { span: 2,content: text("\n[no address or email address is available for this person]\n") } }
+        rr.style = if i%2 == 0 { base } else { Style { bg: wine(), ..base } }
+        rows.push(move rr)
+    }
+    let table = Table { rows,header: .Some(move head),style: Style { bg: base.bg },spacing: .Always,symbol: plain("   "),
+        widths: [.Length(w+1),.Min(x+1),.Min(y)],row_highlight: Style { fg: accent,add: REVERSED },column_highlight: fg(accent),
+        cell_highlight: Style { fg: rgb(cell_colors[p.m%4]),add: REVERSED } }
+    p.selection.select(.Some(p.n%20))
+    table.render(areas[0],mut b,mut p.selection)
+    let pos = 1+sub(p.n%20,p.selection.offset)*4
+    if pos+4 <= areas[0].h { for j in 1..3 { put(mut b,areas[0].row(pos+j)," █ ") } }
+    Scrollbar { begin: plain(""),end: plain("") }.render(areas[0].inner(1,1),mut b,ScrollbarState { length: 76,position: p.n%20*4 })
+    let foot = Block { kind: .Double,border_style: fg(accent),style: base }
+    foot.render(areas[1],mut b)
+    centered(mut b,foot.inner(areas[1]),"(Esc) quit | (↑) move up | (↓) move down | (←) move left | (→) move right\n(Shift + →) next color | (Shift + ←) previous color",base)
+}
+pub struct DownloadPool {
+    pub active: Vec<u64> = [0,1,2,3]
+    pub elapsed: Vec<u64> = [0,0,0,0]
+    pub next: u64 = 4
+    pub finished: u64 = 0
+    pub history: Vec<str> = []
+}
+priv fn duration(id: u64,seed: u64) -> u64 { (100+(id*373+seed%900+209)%900)*10 }
+pub fn DownloadPool.advance(mut d: DownloadPool,seed: u64) -> Action {
+    if d.finished == 10 { return .Quit }
+    for i in 0..4 {
+        let id = d.active[i]
+        if id >= 10 { continue }
+        d.elapsed[i] += 100
+        if d.elapsed[i] >= duration(id,seed) {
+            d.history.push("Finished download $id in ${d.elapsed[i]}ms")
+            d.finished += 1
+            d.active[i] = d.next
+            d.next += 1
+            d.elapsed[i] = 0
+        }
+    }
+    if d.finished == 10 { d.history.push("Done !") }
+    .Redraw
+}
+pub fn Program.downloads(p: Program,mut b: Buffer) {
+    let a = b.area
+    b.label(a.row(0),"Progress",.Center,Style {})
+    let areas = split(a.inner(1,1),.Vertical,[.Length(2),.Length(4)],0)
+    let cols = split(areas[1],.Horizontal,[.Percentage(20),.Percentage(80)],0)
+    let done = p.pool.finished
+    LineGauge { ratio: done.to_f64()/10.0,filled: fg(coral()),label: .Some(line("$done/10")) }.render(areas[0],mut b)
+    let j: u64 = 0
+    for i in 0..4 {
+        let id = p.pool.active[i]
+        if id >= 10 { continue }
+        let ms = p.pool.elapsed[i]
+        rich([plain("•"),span(" download  $id",Style { fg: peach(),add: BOLD }),plain(" (${ms}ms)")]).render(cols[0].row(j),mut b)
+        Gauge { gauge_style: fg(scarlet()),ratio: (ms*100/duration(id,p.seed)).to_f64()/100.0 }.render(cols[1].row(j),mut b)
+        j += 1
+    }
+    if a.h > 8 {
+        for i in 0..p.pool.history.len() { put(mut b,a.row(8+i),p.pool.history[i]) }
+    }
+}
+test "every simulated download finishes once with four active workers" {
+    let d = DownloadPool {}
+    for _ in 0..400 { if d.advance(0) == .Quit { break } }
+    assert d.finished == 10 && d.history.len() == 11
+}

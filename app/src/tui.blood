@@ -1,0 +1,731 @@
+namespace term1zz
+
+@derive(Copy, Eq)
+pub enum UiState {
+    Selecting
+    Reviewing
+    Finished
+}
+
+@derive(Copy)
+pub struct AppOptions {
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
+    pub blood_ui: bool = false
+}
+
+pub struct Palette {
+    pub name: str
+    pub accent: batatui.Color
+    pub ok: batatui.Color
+    pub danger: batatui.Color
+    pub text: batatui.Color
+    pub muted: batatui.Color
+    pub rule: batatui.Color
+    pub surface: batatui.Color
+    pub base: batatui.Color
+}
+
+pub fn palette_catppuccin() -> Palette {
+    Palette {
+        name: "catppuccin"
+        accent: .Rgb(180, 190, 254)
+        ok: .Rgb(166, 227, 161)
+        danger: .Rgb(243, 139, 168)
+        text: .Rgb(205, 214, 244)
+        muted: .Rgb(130, 136, 160)
+        rule: .Rgb(58, 60, 78)
+        surface: .Rgb(42, 44, 60)
+        base: .Rgb(26, 27, 38)
+    }
+}
+
+pub fn palette_everforest() -> Palette {
+    Palette {
+        name: "everforest"
+        accent: .Rgb(167, 192, 128)
+        ok: .Rgb(131, 192, 146)
+        danger: .Rgb(230, 126, 128)
+        text: .Rgb(211, 198, 170)
+        muted: .Rgb(133, 146, 137)
+        rule: .Rgb(65, 75, 80)
+        surface: .Rgb(49, 59, 64)
+        base: .Rgb(35, 42, 46)
+    }
+}
+
+pub fn palette_tokyonight() -> Palette {
+    Palette {
+        name: "tokyonight"
+        accent: .Rgb(122, 162, 247)
+        ok: .Rgb(158, 206, 106)
+        danger: .Rgb(247, 118, 142)
+        text: .Rgb(192, 202, 245)
+        muted: .Rgb(120, 130, 168)
+        rule: .Rgb(52, 59, 88)
+        surface: .Rgb(41, 46, 66)
+        base: .Rgb(22, 22, 30)
+    }
+}
+
+pub fn palette_blood() -> Palette {
+    Palette {
+        name: "blood"
+        accent: .Rgb(218, 56, 68)
+        ok: .Rgb(190, 178, 164)
+        danger: .Rgb(235, 72, 72)
+        text: .Rgb(232, 224, 224)
+        muted: .Rgb(134, 116, 118)
+        rule: .Rgb(54, 34, 38)
+        surface: .Rgb(38, 20, 24)
+        base: .Rgb(14, 10, 12)
+    }
+}
+
+priv fn fg(c: batatui.Color) -> batatui.Style {
+    batatui.Style { fg: c }
+}
+
+priv fn fg_bold(c: batatui.Color) -> batatui.Style {
+    batatui.Style { fg: c, add: batatui.BOLD }
+}
+
+priv fn hrule(mut b: batatui.Buffer, x: u64, y: u64, w: u64, color: batatui.Color) {
+    if w == 0 || y >= b.area.bottom() { return }
+    let _ = b.write(batatui.rect(x, y, w, 1), batatui.repeat("─", w), fg(color))
+}
+
+priv fn vrule(mut b: batatui.Buffer, x: u64, y: u64, h: u64, color: batatui.Color) {
+    for row in 0..h {
+        let yy = y + row
+        if yy < b.area.bottom() && x < b.area.right() {
+            b.set(x, yy, "│", fg(color))
+        }
+    }
+}
+
+pub struct Term1zzApp {
+    pub distro_info: DistroInfo
+    pub backup_dir: str
+    pub items: Vec<Item>
+    pub categories: Vec<Category>
+    pub cat_indices: Vec<Vec<u64>>
+    pub selected: Map<str, bool>
+    pub modes: Map<str, InstallMode>
+    pub stow_cache: Map<str, Vec<PlanItem>>
+    pub cache_warnings: Vec<str> = []
+
+    pub active_cat_idx: u64 = 0
+    pub cursor: u64 = 0
+    pub state: UiState = .Selecting
+    pub plan: Option<Plan> = .None
+    pub run_mode: RunMode = .Apply
+    pub conflict: ConflictPolicy = .KeepExisting
+    pub blood_ui: bool = false
+    pub pending_exec: bool = false
+    pub tick: u64 = 0
+}
+
+priv fn build_category_index(cats: Vec<Category>, items: Vec<Item>) -> Vec<Vec<u64>> {
+    let groups = Vec.with_capacity(cats.len())
+    for _ in 0..cats.len() {
+        groups.push([])
+    }
+    for idx in 0..items.len() {
+        let cat = items[idx].category
+        for c_idx in 0..cats.len() {
+            if cats[c_idx] == cat {
+                groups[c_idx].push(idx)
+                break
+            }
+        }
+    }
+    groups
+}
+
+pub fn Term1zzApp.new(
+    d: DistroInfo,
+    backup_dir: str,
+    preferred_theme: str,
+    opts: AppOptions,
+    stow_cache: Map<str, Vec<PlanItem>>,
+    cache_warnings: Vec<str>,
+) -> Term1zzApp {
+    let items = catalog_items()
+    let cats = all_categories()
+    let cat_indices = build_category_index(cats, items)
+    let selected = Map.new()
+    let modes = Map.new()
+
+    for it in items {
+        selected.insert(it.id.clone(), false)
+        let m: InstallMode = if it.has_config() { .Both } else { .PackageOnly }
+        modes.insert(it.id.clone(), m)
+    }
+    for sel in default_selections(items, preferred_theme) {
+        selected.insert(sel.item.id.clone(), true)
+        modes.insert(sel.item.id.clone(), sel.mode)
+    }
+
+    Term1zzApp {
+        distro_info: d.clone()
+        backup_dir: backup_dir.clone()
+        items: items
+        categories: cats
+        cat_indices: cat_indices
+        selected: selected
+        modes: modes
+        stow_cache: stow_cache.clone()
+        cache_warnings: cache_warnings.clone()
+        run_mode: opts.run_mode
+        conflict: opts.conflict
+        blood_ui: opts.blood_ui
+    }
+}
+
+priv fn is_selected(app: Term1zzApp, id: str) -> bool {
+    app.selected.lookup(id) ?? false
+}
+
+priv fn item_mode(app: Term1zzApp, id: str, fallback: InstallMode) -> InstallMode {
+    app.modes.lookup(id) ?? fallback
+}
+
+pub fn Term1zzApp.active_theme_id(app: Term1zzApp) -> str {
+    for it in app.items {
+        if it.category == .Themes && is_selected(app, it.id) {
+            return it.id.clone()
+        }
+    }
+    ""
+}
+
+pub fn Term1zzApp.palette(app: Term1zzApp) -> Palette {
+    if app.blood_ui {
+        return palette_blood()
+    }
+    match app.active_theme_id() {
+        "theme-blood" => palette_blood()
+        "theme-everforest" => palette_everforest()
+        "theme-tokyonight" => palette_tokyonight()
+        _ => palette_catppuccin()
+    }
+}
+
+pub fn Term1zzApp.current_indices(app: Term1zzApp) -> Vec<u64> {
+    if app.active_cat_idx >= app.cat_indices.len() {
+        return []
+    }
+    app.cat_indices[app.active_cat_idx].clone()
+}
+
+pub fn Term1zzApp.selected_count(app: Term1zzApp) -> u64 {
+    let n: u64 = 0
+    for it in app.items {
+        if is_selected(app, it.id) {
+            n += 1
+        }
+    }
+    n
+}
+
+pub fn Term1zzApp.current_selections(app: Term1zzApp) -> Vec<Selection> {
+    let out = []
+    for it in app.items {
+        if is_selected(app, it.id) {
+            let mode = item_mode(app, it.id, .PackageOnly)
+            out.push(Selection { item: it.clone(), mode: mode })
+        }
+    }
+    out
+}
+
+pub fn Term1zzApp.build_cached_plan(app: Term1zzApp) -> Plan {
+    let plan = build_plan_from_cache(
+        app.distro_info,
+        app.stow_cache,
+        app.current_selections(),
+        PlanOptions { run_mode: app.run_mode, conflict: app.conflict },
+    )
+    for w in app.cache_warnings {
+        plan.warnings.push(w.clone())
+    }
+    plan
+}
+
+priv fn select_exclusive_theme(mut app: Term1zzApp, target_id: str) {
+    for other in app.items {
+        if other.category == .Themes {
+            app.selected.insert(other.id.clone(), other.id == target_id)
+        }
+    }
+}
+
+priv fn toggle_conflict(c: ConflictPolicy) -> ConflictPolicy {
+    match c {
+        .KeepExisting => .BackupAndReplace
+        .BackupAndReplace => .KeepExisting
+    }
+}
+
+priv fn toggle_run_mode(m: RunMode) -> RunMode {
+    match m {
+        .Apply => .DryRun
+        .DryRun => .Apply
+    }
+}
+
+// Plain single-line header: title on left, quiet environment + flags on right.
+priv fn render_top_bar(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let left_text = "term1zz  ${VERSION}"
+    batatui.rich([
+        batatui.span("term1zz", fg_bold(pal.text)),
+        batatui.span("  ${VERSION}", fg(pal.muted)),
+    ]).render(batatui.rect(area.x, area.y, area.w, 1), mut b)
+
+    let esc = if app.distro_info.escalator != .None {
+        app.distro_info.escalator.as_str()
+    } else if app.distro_info.is_root {
+        "root"
+    } else {
+        "none"
+    }
+    let conflict_word = match app.conflict {
+        .KeepExisting => "keep existing"
+        .BackupAndReplace => "backup+replace"
+    }
+    let conflict_style = match app.conflict {
+        .KeepExisting => fg(pal.muted)
+        .BackupAndReplace => fg(pal.danger)
+    }
+    let right_spans: Vec<batatui.Span> = [
+        batatui.span("${app.distro_info.distro_name}  ${app.distro_info.pm.as_str()}  ${esc}", fg(pal.muted)),
+        batatui.span("    ", fg(pal.muted)),
+        batatui.span(conflict_word, conflict_style),
+    ]
+    if app.run_mode == .DryRun {
+        right_spans.push(batatui.span("    dry-run", fg(pal.accent)))
+    }
+    let right_line = batatui.rich(move right_spans)
+    let rw = right_line.width()
+    if area.w > left_text.len() + rw + 2 {
+        let rx = area.x + area.w - rw
+        right_line.render(batatui.rect(rx, area.y, rw, 1), mut b)
+    }
+}
+
+priv fn render_tab_strip(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let x = area.x
+    for i in 0..app.categories.len() {
+        let cat = app.categories[i]
+        let name = if area.w >= 134 { cat.label() } else { cat.short_label() }
+        let active = i == app.active_cat_idx
+        let style = if active { fg_bold(pal.accent) } else { fg(pal.muted) }
+        let w = batatui.width(name)
+        if x + w > area.right() { break }
+        let _ = b.write(batatui.rect(x, area.y, w, 1), name, style)
+        if active && area.y + 1 < b.area.bottom() {
+            let _ = b.write(batatui.rect(x, area.y + 1, w, 1), batatui.repeat("━", w), fg(pal.accent))
+        }
+        x += w + 3
+    }
+}
+
+priv fn pad_right(s: str, width_target: u64) -> str {
+    let w = batatui.width(s)
+    if w >= width_target {
+        s.clone()
+    } else {
+        "${s}${batatui.repeat(" ", width_target - w)}"
+    }
+}
+
+priv fn render_item_list(app: Term1zzApp, indices: Vec<u64>, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let list_texts = Vec.with_capacity(indices.len())
+    let mode_col_start = batatui.sub(area.w, 6)
+    let name_max = batatui.sub(mode_col_start, 6)
+    for i in 0..indices.len() {
+        let it = app.items[indices[i]]
+        let is_on = is_selected(app, it.id)
+        let mode = item_mode(app, it.id, .PackageOnly)
+        let mark = if is_on { "✓" } else { " " }
+        let mark_style = if is_on { fg(pal.accent) } else { fg(pal.muted) }
+        let m_word = mode.short_word(it.has_config())
+        let is_cur = i == app.cursor
+        let name_style = if is_cur { fg_bold(pal.text) } else { fg(pal.text) }
+        let name_cell = pad_right(it.name, name_max)
+        let l = batatui.rich([
+            batatui.span(" ${mark}  ", mark_style),
+            batatui.span(name_cell, name_style),
+            batatui.span(m_word, fg(pal.muted)),
+        ])
+        list_texts.push(batatui.Text { lines: [l] })
+    }
+    let sel_state = batatui.Selection {
+        selected: if indices.is_empty() { .None } else { .Some(batatui.min(app.cursor, batatui.sub(indices.len(), 1))) }
+    }
+    batatui.List {
+        items: list_texts
+        highlight: batatui.Style { bg: pal.surface }
+        symbol: batatui.span("", fg(pal.muted))
+        spacing: .Never
+        scroll_padding: 1
+    }.render(area, mut b, mut sel_state)
+}
+
+priv fn render_detail_column(app: Term1zzApp, indices: Vec<u64>, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    if indices.is_empty() || app.cursor >= indices.len() { return }
+    let focused = app.items[indices[app.cursor]]
+    let pkg_status = match focused.package_for(app.distro_info.pm) {
+        .Some(p) => "${p} (${app.distro_info.pm.as_str()})"
+        .None => {
+            if !focused.custom_script.is_empty() {
+                "script hook"
+            } else if focused.category == .Themes {
+                "theme files"
+            } else if focused.has_config() {
+                "config only (no ${app.distro_info.pm.as_str()} package)"
+            } else {
+                "unavailable for ${app.distro_info.pm.as_str()}"
+            }
+        }
+    }
+    let f_mode = item_mode(app, focused.id, .PackageOnly)
+    let mode_text = f_mode.describe(focused.has_config())
+    let lines: Vec<batatui.Line> = [
+        batatui.rich([batatui.span(focused.name, fg_bold(pal.text))]),
+        batatui.rich([batatui.span(focused.description, fg(pal.muted))]),
+        batatui.line(""),
+        batatui.rich([batatui.span("package   ", fg(pal.muted)), batatui.span(pkg_status, fg(pal.text))]),
+        batatui.rich([
+            batatui.span("config    ", fg(pal.muted)),
+            batatui.span(if focused.has_config() { "dotfiles/${focused.stow_package}" } else { "none" }, fg(pal.text)),
+        ]),
+        batatui.rich([batatui.span("mode      ", fg(pal.muted)), batatui.span(mode_text, fg(pal.text))]),
+    ]
+    if !focused.fallback_repo.is_empty() {
+        lines.push(batatui.rich([batatui.span("source    ", fg(pal.muted)), batatui.span(focused.fallback_repo, fg(pal.muted))]))
+    }
+    if !focused.post_install_notes.is_empty() {
+        lines.push(batatui.line(""))
+        lines.push(batatui.rich([batatui.span(focused.post_install_notes, fg(pal.muted))]))
+    }
+    batatui.Paragraph {
+        content: batatui.Text { lines: lines }
+        wrap: true
+    }.render(area, mut b)
+}
+
+priv fn render_footer(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let sel_n = app.selected_count()
+    let total = app.items.len()
+    let policy_hint = match app.conflict {
+        .KeepExisting => "keep"
+        .BackupAndReplace => "overwrite"
+    }
+    batatui.rich([
+        batatui.span("${sel_n}/${total} selected", fg(pal.text)),
+        batatui.span("   ", fg(pal.muted)),
+        batatui.span("space", fg(pal.accent)), batatui.span(" toggle  ", fg(pal.muted)),
+        batatui.span("m", fg(pal.accent)), batatui.span(" mode  ", fg(pal.muted)),
+        batatui.span("a", fg(pal.accent)), batatui.span(" all  ", fg(pal.muted)),
+        batatui.span("o", fg(pal.accent)), batatui.span(" ${policy_hint}  ", fg(pal.muted)),
+        batatui.span("d", fg(pal.accent)), batatui.span(" dry-run  ", fg(pal.muted)),
+        batatui.span("enter", fg(pal.accent)), batatui.span(" plan  ", fg(pal.muted)),
+        batatui.span("q", fg(pal.accent)), batatui.span(" quit", fg(pal.muted)),
+    ]).render(area, mut b)
+}
+
+priv fn render_selecting(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let pad_x: u64 = if area.w >= 76 { 2 } else { 1 }
+    let inner_w = batatui.sub(area.w, pad_x * 2)
+    let x0 = area.x + pad_x
+    let y0 = area.y + 1
+
+    if area.h < 10 || inner_w < 30 { return }
+
+    // Row 0: top bar
+    render_top_bar(app, mut b, batatui.rect(x0, y0, inner_w, 1), pal)
+    // Row 1: hairline
+    hrule(mut b, x0, y0 + 1, inner_w, pal.rule)
+    // Rows 2-3: tab strip + active underline on hairline
+    hrule(mut b, x0, y0 + 3, inner_w, pal.rule)
+    render_tab_strip(app, mut b, batatui.rect(x0, y0 + 2, inner_w, 2), pal)
+
+    let body_y = y0 + 5
+    let footer_y = batatui.sub(area.bottom(), 2)
+    let rule_y = batatui.sub(footer_y, 1)
+    let body_h = batatui.sub(rule_y, body_y)
+
+    let indices = app.current_indices()
+    if inner_w >= 82 {
+        let left_w = inner_w * 52 / 100
+        let div_x = x0 + left_w + 1
+        let right_x = div_x + 3
+        let right_w = batatui.sub(x0 + inner_w, right_x)
+        render_item_list(app, indices, mut b, batatui.rect(x0, body_y, left_w, body_h), pal)
+        vrule(mut b, div_x, body_y, body_h, pal.rule)
+        render_detail_column(app, indices, mut b, batatui.rect(right_x, body_y, right_w, body_h), pal)
+    } else {
+        let list_h = body_h * 55 / 100
+        render_item_list(app, indices, mut b, batatui.rect(x0, body_y, inner_w, list_h), pal)
+        hrule(mut b, x0, body_y + list_h, inner_w, pal.rule)
+        let det_y = body_y + list_h + 1
+        let det_h = batatui.sub(rule_y, det_y)
+        render_detail_column(app, indices, mut b, batatui.rect(x0, det_y, inner_w, det_h), pal)
+    }
+
+    hrule(mut b, x0, rule_y, inner_w, pal.rule)
+    render_footer(app, mut b, batatui.rect(x0, footer_y, inner_w, 1), pal)
+}
+
+priv fn render_reviewing(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let pad_x: u64 = if area.w >= 76 { 2 } else { 1 }
+    let inner_w = batatui.sub(area.w, pad_x * 2)
+    let x0 = area.x + pad_x
+    let y0 = area.y + 1
+    let footer_y = batatui.sub(area.bottom(), 2)
+    let rule_y = batatui.sub(footer_y, 1)
+
+    render_top_bar(app, mut b, batatui.rect(x0, y0, inner_w, 1), pal)
+    hrule(mut b, x0, y0 + 1, inner_w, pal.rule)
+
+    let lines: Vec<batatui.Line> = [
+        batatui.rich([batatui.span("Plan review", fg_bold(pal.text))]),
+        batatui.line(""),
+    ]
+    if app.plan is .Some(p) {
+        if app.run_mode == .DryRun {
+            lines.push(batatui.rich([batatui.span("Dry run is on. No packages or files will be changed.", fg(pal.accent))]))
+            lines.push(batatui.line(""))
+        }
+        if !p.active_theme_name.is_empty() {
+            lines.push(batatui.rich([batatui.span("theme     ", fg(pal.muted)), batatui.span(p.active_theme_name, fg(pal.text))]))
+        }
+        lines.push(batatui.rich([
+            batatui.span("packages  ", fg(pal.muted)),
+            batatui.span(
+                if p.packages_to_pm.is_empty() {
+                    "none"
+                } else {
+                    "${p.packages_to_pm.len()} via ${app.distro_info.pm.as_str()}: ${std.text.join(p.packages_to_pm, ", ")}"
+                },
+                fg(pal.text),
+            ),
+        ]))
+        lines.push(batatui.line(""))
+        if p.configs_to_link.is_empty() {
+            lines.push(batatui.rich([batatui.span("configs   ", fg(pal.muted)), batatui.span("none", fg(pal.text))]))
+        } else {
+            let c = p.config_counts()
+            lines.push(batatui.rich([
+                batatui.span("configs   ", fg(pal.muted)),
+                batatui.span("${c.link} new, ${c.update} updated, ${c.keep} kept, ${c.backup} backup and replace, ${c.skip} already linked", fg(pal.text)),
+            ]))
+            lines.push(batatui.rich([
+                batatui.span("          ", fg(pal.muted)),
+                batatui.span(std.text.join(p.configs_to_link, ", "), fg(pal.muted)),
+            ]))
+            if c.backup > 0 {
+                lines.push(batatui.rich([
+                    batatui.span("backups   ", fg(pal.muted)),
+                    batatui.span("${app.backup_dir}/manifest.tsv", fg(pal.danger)),
+                ]))
+            }
+        }
+        if !p.custom_scripts.is_empty() {
+            lines.push(batatui.line(""))
+            let hook_names = []
+            for sa in p.custom_scripts {
+                hook_names.push(sa.name.clone())
+            }
+            lines.push(batatui.rich([
+                batatui.span("hooks     ", fg(pal.muted)),
+                batatui.span(std.text.join(hook_names, ", "), fg(pal.text)),
+            ]))
+        }
+        if !p.warnings.is_empty() {
+            lines.push(batatui.line(""))
+            for w in p.warnings {
+                lines.push(batatui.rich([batatui.span("warning   ", fg(pal.danger)), batatui.span(w, fg(pal.text))]))
+            }
+        }
+    }
+
+    batatui.Paragraph {
+        content: batatui.Text { lines: lines }
+        wrap: true
+    }.render(batatui.rect(x0, y0 + 3, inner_w, batatui.sub(rule_y, y0 + 3)), mut b)
+
+    hrule(mut b, x0, rule_y, inner_w, pal.rule)
+    let policy_word = match app.conflict {
+        .KeepExisting => "keep existing"
+        .BackupAndReplace => "overwrite"
+    }
+    batatui.rich([
+        batatui.span("y", fg(pal.accent)), batatui.span(" run  ", fg(pal.muted)),
+        batatui.span("o", fg(pal.accent)), batatui.span(" ${policy_word}  ", fg(pal.muted)),
+        batatui.span("esc", fg(pal.accent)), batatui.span(" back  ", fg(pal.muted)),
+        batatui.span("q", fg(pal.accent)), batatui.span(" quit", fg(pal.muted)),
+    ]).render(batatui.rect(x0, footer_y, inner_w, 1), mut b)
+}
+
+priv fn render_finished(app: Term1zzApp, mut b: batatui.Buffer, area: batatui.Rect, pal: Palette) {
+    let pad_x: u64 = if area.w >= 76 { 2 } else { 1 }
+    let inner_w = batatui.sub(area.w, pad_x * 2)
+    let x0 = area.x + pad_x
+    let y0 = area.y + 1
+    render_top_bar(app, mut b, batatui.rect(x0, y0, inner_w, 1), pal)
+    hrule(mut b, x0, y0 + 1, inner_w, pal.rule)
+
+    let lines: Vec<batatui.Line> = if app.run_mode == .DryRun {
+        [batatui.rich([batatui.span("Dry run finished. No files or packages were changed.", fg(pal.ok))])]
+    } else {
+        [
+            batatui.rich([batatui.span("Done.", fg_bold(pal.ok))]),
+            batatui.line(""),
+            batatui.rich([batatui.span("Backups (if created): ${app.backup_dir}", fg(pal.muted))]),
+            batatui.rich([batatui.span("Open a new shell to load updated settings.", fg(pal.text))]),
+        ]
+    }
+    batatui.Paragraph {
+        content: batatui.Text { lines: lines }
+        wrap: true
+    }.render(batatui.rect(x0, y0 + 3, inner_w, batatui.sub(area.h, 5)), mut b)
+}
+
+pub fn Term1zzApp.render_to(app: Term1zzApp, mut b: batatui.Buffer) {
+    let area = b.area
+    if area.empty() { return }
+    let pal = app.palette()
+    b.paint(area, batatui.Style { fg: pal.text, bg: pal.base })
+    match app.state {
+        .Selecting => render_selecting(app, mut b, area, pal)
+        .Reviewing => render_reviewing(app, mut b, area, pal)
+        .Finished => render_finished(app, mut b, area, pal)
+    }
+}
+
+impl batatui.Application for Term1zzApp {
+    fn tick_interval(_app: Term1zzApp, _fallback: i32) -> i32 { 250 }
+
+    fn view(mut app: Term1zzApp, mut frame: batatui.Frame, _now: std.time.Timestamp) {
+        app.render_to(mut frame.buffer)
+    }
+
+    fn on_event(mut app: Term1zzApp, event: batatui.Event, _area: batatui.Rect) -> batatui.Action {
+        let key = match event {
+            .Key(k) => k
+            .Tick => {
+                app.tick += 1
+                return .Continue
+            }
+            .Resize(_) => { return .Redraw }
+            .Focus(_) | .Paste(_) | .Mouse { .. } => { return .Continue }
+        }
+        match app.state {
+            .Selecting => {
+                let indices = app.current_indices()
+                match key {
+                    "q" => { return .Quit }
+                    "\x1b[A" | "k" => {
+                        if app.cursor > 0 { app.cursor -= 1 }
+                    }
+                    "\x1b[B" | "j" => {
+                        if !indices.is_empty() && app.cursor + 1 < indices.len() {
+                            app.cursor += 1
+                        }
+                    }
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" => {
+                        let idx = (key.byte(0) - 49).to_u64()
+                        if idx < app.categories.len() {
+                            app.active_cat_idx = idx
+                            app.cursor = 0
+                        }
+                    }
+                    "\t" | "\x1b[C" | "l" => {
+                        app.active_cat_idx = (app.active_cat_idx + 1) % app.categories.len()
+                        app.cursor = 0
+                    }
+                    "\x1b[Z" | "\x1b[D" | "h" => {
+                        app.active_cat_idx = (app.active_cat_idx + app.categories.len() - 1) % app.categories.len()
+                        app.cursor = 0
+                    }
+                    " " => {
+                        if app.cursor < indices.len() {
+                            let it = app.items[indices[app.cursor]]
+                            if it.category == .Themes {
+                                if is_selected(app, it.id) {
+                                    app.selected.insert(it.id.clone(), false)
+                                } else {
+                                    select_exclusive_theme(mut app, it.id)
+                                }
+                            } else {
+                                let cur = is_selected(app, it.id)
+                                app.selected.insert(it.id.clone(), !cur)
+                            }
+                        }
+                    }
+                    "a" => {
+                        if app.active_cat_idx < app.categories.len() && app.categories[app.active_cat_idx] == .Themes {
+                            if app.cursor < indices.len() {
+                                select_exclusive_theme(mut app, app.items[indices[app.cursor]].id)
+                            }
+                        } else {
+                            let all_on = for idx in indices {
+                                if !is_selected(app, app.items[idx].id) {
+                                    break false
+                                }
+                            } else { true }
+                            for idx in indices {
+                                app.selected.insert(app.items[idx].id.clone(), !all_on)
+                            }
+                        }
+                    }
+                    "m" => {
+                        if app.cursor < indices.len() {
+                            let it = app.items[indices[app.cursor]]
+                            if it.has_config() {
+                                let cur = item_mode(app, it.id, .Both)
+                                app.modes.insert(it.id.clone(), cur.cycle())
+                            }
+                        }
+                    }
+                    "o" => { app.conflict = toggle_conflict(app.conflict) }
+                    "d" => { app.run_mode = toggle_run_mode(app.run_mode) }
+                    "\r" | "\n" => {
+                        app.plan = .Some(app.build_cached_plan())
+                        app.state = .Reviewing
+                    }
+                    _ => { return .Continue }
+                }
+                .Redraw
+            }
+            .Reviewing => {
+                match key {
+                    "q" => .Quit
+                    "o" => {
+                        app.conflict = toggle_conflict(app.conflict)
+                        app.plan = .Some(app.build_cached_plan())
+                        .Redraw
+                    }
+                    "\x1b" | "b" => {
+                        app.state = .Selecting
+                        .Redraw
+                    }
+                    "y" | "\r" | "\n" => {
+                        app.pending_exec = true
+                        .Quit
+                    }
+                    _ => .Continue
+                }
+            }
+            .Finished => {
+                match key {
+                    "q" | "\r" | "\n" | "\x1b" => .Quit
+                    _ => .Continue
+                }
+            }
+        }
+    }
+}

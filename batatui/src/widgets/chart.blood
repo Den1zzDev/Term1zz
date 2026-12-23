@@ -1,0 +1,193 @@
+namespace batatui
+
+@derive(Copy, Eq)
+pub enum GraphType { Scatter, Line, Bar, Area }
+@derive(Copy, Eq)
+pub enum LegendPosition { Top, TopRight, TopLeft, Left, Right, Bottom, BottomLeft, BottomRight }
+pub struct Dataset {
+    pub name: Option<Line> = .None
+    pub data: Vec<Point> = []
+    pub marker: Marker = .Dot
+    pub graph: GraphType = .Scatter
+    pub style: Style = Style {}
+    pub fill_to_y: f64 = 0.0
+}
+pub struct Axis {
+    pub min: f64 = 0.0
+    pub max: f64 = 1.0
+    pub title: Line = Line {}
+    pub labels: Vec<Line> = []
+    pub alignment: Alignment = .Left
+    pub style: Style = Style {}
+}
+pub struct Chart {
+    pub x: Axis, pub y: Axis
+    pub datasets: Vec<Dataset>
+    pub style: Style = Style {}
+    pub legend: Option<LegendPosition> = .Some(.TopRight)
+    pub legend_width: Constraint = .Ratio(1,4)
+    pub legend_height: Constraint = .Ratio(1,4)
+}
+priv fn Dataset.draw(d: Dataset, mut canvas: Canvas, mut b: Buffer) {
+    canvas.set_marker(mut b,d.marker)
+    let color = if d.style.fg == .Inherit { Color.Reset } else { d.style.fg }
+    for p in d.data { canvas.dot(p,color) }
+    match d.graph {
+        .Scatter => {}
+        .Bar => { for p in d.data { canvas.segment(point(p.x,0.0),p,color,.None) } }
+        .Line | .Area => {
+            let fill: Option<f64> = if d.graph == .Area { .Some(d.fill_to_y) } else { .None }
+            for i in 1..d.data.len() { canvas.segment(d.data[i-1],d.data[i],color,fill) }
+        }
+    }
+}
+priv fn aligned(l: Line, a: Rect, align: Alignment, mut b: Buffer) {
+    let label = l.clone()
+    label.alignment = .Some(align)
+    label.render(a,mut b)
+}
+priv fn axes(chart: Chart, a: Rect, mut b: Buffer) -> Rect {
+    let xs = chart.x.labels.len()
+    let ys = chart.y.labels.len()
+    let h = if xs == 0 { a.h } else { max(1,sub(a.h,2)) }
+    let margin: u64 = 0
+    for label in chart.y.labels { margin = max(margin,label.width()) }
+    if xs > 0 {
+        let w = chart.x.labels[0].width()
+        let overhang = match chart.x.alignment {
+            .Left => if ys > 0 { sub(w,1) } else { w }
+            .Center => w/2
+            .Right => 0
+        }
+        margin = max(margin,overhang)
+    }
+    margin = min(margin,a.w/3)
+    let vertical = ys > 0 && margin+1 < a.w
+    if vertical { margin += 1 }
+    let g = rect(a.x+margin,a.y,a.w-margin,h)
+    if xs >= 2 && a.h > 1 {
+        let y = a.bottom()-1
+        let tick = g.w/xs
+        let first = chart.x.labels[0]
+        match chart.x.alignment {
+            .Left => aligned(first,rect(a.x,y,margin,1),.Right,mut b)
+            .Center => aligned(first,rect(a.x,y,margin+min(first.width(),tick),1),.Center,mut b)
+            .Right => aligned(first,rect(sub(g.x,1),y,tick+1,1),.Left,mut b)
+        }
+        for i in 1..xs-1 {
+            aligned(chart.x.labels[i],rect(g.x+i*tick+1,y,sub(tick,1),1),.Center,mut b)
+        }
+        aligned(chart.x.labels[xs-1],rect(g.right()-tick,y,tick,1),.Right,mut b)
+    }
+    if ys >= 2 {
+        for i in 0..ys {
+            let y = g.bottom()-1-i*(g.h-1)/(ys-1)
+            aligned(chart.y.labels[i],rect(a.x,y,sub(margin,1),1),chart.y.alignment,mut b)
+        }
+    }
+    if vertical {
+        for y in g.y..g.bottom() { b.set(g.x-1,y,"│",chart.y.style) }
+    }
+    if xs > 0 && a.h > 2 {
+        for x in g.x..g.right() { b.set(x,g.bottom(),"─",chart.x.style) }
+        if vertical { b.set(g.x-1,g.bottom(),"└",chart.x.style) }
+    }
+    g
+}
+priv fn legend_bounds(pos: LegendPosition, g: Rect, w: u64, h: u64, xt: u64, yt: u64) -> Rect {
+    let dx = match pos {
+        .Left | .TopLeft | .BottomLeft => 0
+        .Top | .Bottom => (g.w-w)/2
+        _ => g.w-w
+    }
+    let dy: u64 = 0
+    match pos {
+        .Top | .TopLeft | .TopRight => { if yt > dx { dy = 1 } }
+        .Bottom | .BottomLeft | .BottomRight => {
+            dy = g.h-h
+            if dx+w+xt > g.w { dy = sub(dy,1) }
+        }
+        .Left | .Right => {
+            dy = (g.h-h)/2
+            if yt > 0 { dy += 1 }
+            if xt > 0 { dy = sub(dy,1) }
+        }
+    }
+    rect(g.x+dx,g.y+dy,w,h)
+}
+priv fn Chart.render_legend(c: Chart, g: Rect, mut b: Buffer, xt: u64, yt: u64, original: Style) {
+    let .Some(pos) = c.legend else { return }
+    let names: Vec<Line> = []
+    let w: u64 = 0
+    for d in c.datasets {
+        if d.name is .Some(l) {
+            let label = l.clone()
+            label.style = label.style.patch(d.style)
+            w = max(w,label.width())
+            names.push(move label)
+        }
+    }
+    if w == 0 { return }
+    w += 2
+    let h = names.len()+2
+    let allowed_w = split(g,.Horizontal,[c.legend_width],0)[0].w
+    let allowed_h = split(g,.Vertical,[c.legend_height],0)[0].h
+    let reserved: u64 = if xt == 0 { 0 } else { 1 }
+    if yt > 0 { reserved += 1 }
+    if w > allowed_w || h > allowed_h || h+reserved > g.h { return }
+    let r = legend_bounds(pos,g,w,h,xt,yt)
+    b.paint(r,original)
+    Block {}.render(r,mut b)
+    for i in 0..names.len() { names[i].render(r.inner(1,1).row(i),mut b) }
+}
+pub fn Chart.render(c: Chart, area: Rect, mut b: Buffer) {
+    let a = area.intersection(b.area)
+    if a.empty() { return }
+    b.paint(a,c.style)
+    let base = b.cells[b.index(a.x,a.y)].style
+    let original = Style { fg: .Reset, bg: .Reset, underline: .Reset, remove: 511 }.patch(base)
+    let g = axes(c,a,mut b)
+    let bounds = Bounds { left: c.x.min, right: c.x.max, bottom: c.y.min, top: c.y.max }
+    let canvas = Canvas.new(g,bounds,.Braille)
+    for d in c.datasets { d.draw(mut canvas,mut b) }
+    canvas.finish(mut b)
+    let xt = c.x.title.width()
+    let yt = c.y.title.width()
+    if g.h <= 2 || xt >= g.w { xt = 0 }
+    if g.h <= 2 || yt+1 >= g.w { yt = 0 }
+    if xt > 0 {
+        let r = rect(g.right()-xt,g.bottom()-1,xt,1)
+        b.paint(r,original)
+        c.x.title.render(r,mut b)
+    }
+    if yt > 0 {
+        let r = rect(g.x,g.y,yt,1)
+        b.paint(r,original)
+        c.y.title.render(r,mut b)
+    }
+    c.render_legend(g,mut b,xt,yt,original)
+}
+priv fn series(values: Vec<f64>) -> Vec<Point> {
+    let out: Vec<Point> = []
+    for i in 0..values.len() { out.push(point(i.to_f64(),values[i])) }
+    out
+}
+priv fn example_chart(mut b: Buffer) {
+    let a = body(mut b,"Chart Widget")
+    let up = Dataset { name: .Some(line("Stonks")), marker: .Braille, graph: .Line, style: fg(.Blue),
+        data: series([10.0,14.0,12.0,15.0,12.5,16.0,13.0,18.0,17.0,19.0,20.0]) }
+    let down = Dataset { name: .Some(line("Not stonks")), marker: .Braille, graph: .Area, style: fg(.Red),
+        data: series([10.0,8.0,8.5,6.0,7.0,5.0,5.5,4.0,3.5,1.5,2.5]) }
+    Chart {
+        datasets: [down,up]
+        x: Axis { max: 10.0, title: rich([span("Hustle",fg(.Blue))]), labels: [line("0%"),line("50%"),line("100%")] }
+        y: Axis { max: 20.0, title: rich([span("Profit",fg(.Blue))]), labels: [line("0"),line("10"),line("20")] }
+    }.render(a,mut b)
+}
+test "chart supports a bar dataset with axes hidden" {
+    let a = rect(0,0,3,3)
+    let b = Buffer.new(a)
+    let d = Dataset { data: [point(0.5,1.0)], graph: .Bar }
+    Chart { x: Axis {}, y: Axis {}, datasets: [d] }.render(a,mut b)
+    assert b.plain() == repeat(" • \n",3)
+}

@@ -1,0 +1,10 @@
+Package {
+    name: "term1zz"
+    version: "0.3.0"
+    src: "src"
+    entry: "term1zz.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "batatui", allow_ffi: true }
+    ]
+}

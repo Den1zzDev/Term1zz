@@ -1,0 +1,44 @@
+namespace batatui
+
+@derive(Copy, Eq)
+pub enum Orientation { VerticalLeft, VerticalRight, HorizontalTop, HorizontalBottom }
+@derive(Copy)
+pub struct ScrollbarState {
+    pub length: u64, pub position: u64 = 0, pub viewport: u64 = 0
+}
+pub fn ScrollbarState.next(mut s: ScrollbarState) { s.position = min(sub(s.length,1),min(s.position,std.u64.MAX-1)+1) }
+pub fn ScrollbarState.previous(mut s: ScrollbarState) { s.position = sub(s.position,1) }
+pub struct Scrollbar {
+    pub orientation: Orientation = .VerticalRight
+    pub begin: Span = Span { content: "▲" }
+    pub end: Span = Span { content: "▼" }
+    pub thumb: Span = Span { content: "█" }
+    pub track: Span = Span { content: "║" }
+}
+pub fn Scrollbar.render(s: Scrollbar, area: Rect, mut b: Buffer, state: ScrollbarState) {
+    let a = area.intersection(b.area)
+    if a.empty() || state.length == 0 { return }
+    let v = s.orientation == .VerticalLeft || s.orientation == .VerticalRight
+    let size = if v { a.h } else { a.w }
+    let first = width(s.begin.content)
+    let track = sub(size,first+width(s.end.content))
+    if track == 0 { return }
+    let viewport = if state.viewport == 0 { size } else { state.viewport }
+    let range = state.length-1+viewport
+    let len = max(1,min(track,(viewport*track+range/2)/range))
+    let start = first+min(track-len,(min(state.position,state.length-1)*track+range/2)/range)
+    for i in 0..size {
+        let x = if !v { a.x+i } else if s.orientation == .VerticalLeft { a.x } else { a.right()-1 }
+        let y = if v { a.y+i } else if s.orientation == .HorizontalTop { a.y } else { a.bottom()-1 }
+        let part = if i < first { s.begin } else if i >= first+track { s.end }
+            else if i >= start && i < start+len { s.thumb } else { s.track }
+        if !part.content.is_empty() { b.set(x,y,part.content,part.style) }
+    }
+}
+test "a long thumb preserves the end arrow" {
+    let r = rect(0,0,1,24)
+    let b = Buffer.new(r)
+    Scrollbar {}.render(r,mut b,ScrollbarState { length: 9, position: 8 })
+    assert b.cells[23].symbol == "▼"
+    assert b.cells[22].symbol == "█"
+}

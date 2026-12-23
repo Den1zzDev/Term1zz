@@ -1,0 +1,315 @@
+namespace term1zz
+
+pub const VERSION: str = "0.3.0"
+
+priv const HELP: str = """
+Term1zz (Blood + Batatui) v0.3.0 — Modular Terminal Environment Manager
+
+Usage: term1zz [OPTIONS]
+
+Options:
+  -d, --dry-run         Preview actions without modifying system state
+  -b, --batch           Run in batch mode without interactive TUI
+  -s, --dotfiles-dir D  Path to dotfiles directory (alias: --stow-dir)
+  -t, --theme NAME      Suite dotfiles theme: catppuccin, everforest, tokyonight, or blood
+      --overwrite       Backup and replace existing dotfiles (default: keep existing)
+      --status          Show status of Term1zz-managed dotfiles (LINKED / MISSING / MODIFIED)
+      --unlink          Remove only unmodified Term1zz symlinks recorded in state.tsv
+      --restore DIR     Restore backed-up dotfiles from a backup directory's manifest.tsv
+      --blood           Use the Blood crimson TUI palette (palette only; use --theme blood for dotfiles)
+      --plain [W H]     Render a headless plain-text frame (optionally with CAT CURSOR STATE)
+      --ansi [W H]      Render a headless ANSI-colored frame (optionally with CAT CURSOR STATE)
+  -v, --version         Display Term1zz version
+  -h, --help            Display this help message
+"""
+
+priv fn find_stow_dir(custom: str, home: str) -> str needs { std.sys.Fs } {
+    if !custom.is_empty() {
+        return std.sys.Fs.resolve(custom) catch { std.sys.IoError { .. } => std.path.normalize(custom) }
+    }
+    let candidates = [
+        "./dotfiles",
+        "./stow",
+        std.path.join(home, ".local/share/Term1zz/dotfiles"),
+        std.path.join(home, ".local/share/term1zz/dotfiles"),
+        std.path.join(home, ".local/share/term1zz/stow"),
+        "/usr/share/term1zz/dotfiles",
+    ]
+    for c in candidates {
+        let ok = std.sys.Fs.exists(c) catch { std.sys.IoError { .. } => false }
+        if ok {
+            let st = std.sys.Fs.stat(c) catch { std.sys.IoError { .. } => continue }
+            if st.kind == .Dir {
+                return std.sys.Fs.resolve(c) catch { std.sys.IoError { .. } => c.clone() }
+            }
+        }
+    }
+    "./dotfiles"
+}
+
+priv fn parse_u64_arg(args: Vec<str>, idx: u64, fallback: u64) -> u64 {
+    if idx < args.len() {
+        std.num.parse_u64(args[idx]) ?? fallback
+    } else {
+        fallback
+    }
+}
+
+priv fn normalize_theme(raw: str) -> str {
+    let t = raw.trim()
+    if t.is_empty() {
+        return ""
+    }
+    if t.starts_with("theme-") { t } else { "theme-${t}" }
+}
+
+priv fn is_valid_theme_id(items: Vec<Item>, theme_id: str) -> bool {
+    for it in items {
+        if it.category == .Themes && it.id == theme_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn emit_out(text: str) -> bool needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Write failed: ${path}")
+            return false
+        }
+    }
+    true
+}
+
+priv fn emit_logs(logs: Vec<str>) -> bool needs { std.sys.Stdio } {
+    for line in logs {
+        if !emit_out("${line}\n") {
+            return false
+        }
+    }
+    true
+}
+
+priv fn run_batch(d: DistroInfo, cfg_mgr: ConfigManager, run_mode: RunMode, active_theme: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc } {
+    if !emit_out("Term1zz (Blood + Batatui) v${VERSION} (Batch Mode)\n") { return 1 }
+    if !emit_out("${d.format_summary()}\n") { return 1 }
+
+    let selections = default_selections(catalog_items(), active_theme)
+    let plan = build_plan(d, cfg_mgr, selections, run_mode)
+    let logs = []
+    let failed = false
+    plan.execute(cfg_mgr, mut logs) catch {
+        std.sys.IoError { path, .. } => {
+            failed = true
+            let _ = emit_logs(logs)
+            std.sys.Stdio.eprintln("Batch execution failed: ${path}")
+        }
+    }
+    if failed { return 1 }
+    if !emit_logs(logs) { return 1 }
+    0
+}
+
+priv fn require_flag_value(args: Vec<str>, idx: u64, flag: str) -> Option<str> needs { std.sys.Stdio } {
+    if idx + 1 >= args.len() {
+        std.sys.Stdio.eprintln("Missing value for ${flag}")
+        return .None
+    }
+    .Some(args[idx + 1].clone())
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Host, std.os.Libc } {
+    let args = std.os.args()
+    let run_mode: RunMode = .Apply
+    let batch = false
+    let blood_ui = false
+    let conflict: ConflictPolicy = .KeepExisting
+    let show_status = false
+    let do_unlink = false
+    let restore_dir = ""
+    let stow_override = ""
+    let theme_flag = ""
+    let plain_mode = false
+    let ansi_mode = false
+    let show_version = false
+    let show_help = false
+    let pos = []
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        match a {
+            "-d" | "--dry-run" => { run_mode = .DryRun }
+            "-b" | "--batch" => { batch = true }
+            "--overwrite" => { conflict = .BackupAndReplace }
+            "--status" => { show_status = true }
+            "--unlink" => { do_unlink = true }
+            "--blood" => { blood_ui = true }
+            "--plain" => { plain_mode = true }
+            "--ansi" => { ansi_mode = true }
+            "-v" | "--version" => { show_version = true }
+            "-h" | "--help" => { show_help = true }
+            "-s" | "--dotfiles-dir" | "--stow-dir" => {
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                stow_override = val
+            }
+            "--restore" => {
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                restore_dir = val
+            }
+            "-t" | "--theme" => {
+                let .Some(val) = require_flag_value(args, i, a) else { return 1 }
+                i += 1
+                theme_flag = val
+            }
+            _ => {
+                if a.starts_with("--theme=") {
+                    theme_flag = a[8..a.len()].clone()
+                } else if a.starts_with("--dotfiles-dir=") {
+                    stow_override = a[15..a.len()].clone()
+                } else if a.starts_with("--stow-dir=") {
+                    stow_override = a[11..a.len()].clone()
+                } else if a.starts_with("-") {
+                    std.sys.Stdio.eprintln("Unknown option: ${a}")
+                    return 1
+                } else {
+                    pos.push(a.clone())
+                }
+            }
+        }
+        i += 1
+    }
+
+    if show_help {
+        return if emit_out(HELP) { 0 } else { 1 }
+    }
+    if show_version {
+        return if emit_out("Term1zz (Blood + Batatui) v${VERSION}\n") { 0 } else { 1 }
+    }
+
+    let items = catalog_items()
+    let theme = normalize_theme(theme_flag)
+    if !theme.is_empty() && !is_valid_theme_id(items, theme) {
+        std.sys.Stdio.eprintln("Unknown theme: ${theme_flag} (expected catppuccin, everforest, tokyonight, or blood)")
+        return 1
+    }
+
+    let d = detect_distro()
+    let stow_dir = find_stow_dir(stow_override, d.home_dir)
+    let cfg_mgr = ConfigManager.new(stow_dir, d.home_dir, run_mode, std.sys.Clock.wall())
+    cfg_mgr.conflict = conflict
+
+    if !restore_dir.is_empty() {
+        let restored = restore_backup(restore_dir, cfg_mgr.state_file, run_mode) catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Restore failed: ${path}")
+                return 1
+            }
+        }
+        let mode_lbl = if run_mode == .DryRun { "[DRY RUN] Would restore" } else { "Restored" }
+        return if emit_out("${mode_lbl} ${restored} file(s) from ${restore_dir}.\n") { 0 } else { 1 }
+    }
+
+    if show_status {
+        let entries = cfg_mgr.status() catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Status failed: ${path}")
+                return 1
+            }
+        }
+        if entries.is_empty() {
+            return if emit_out("No managed Term1zz dotfiles recorded in ${cfg_mgr.state_file}.\n") { 0 } else { 1 }
+        }
+        for e in entries {
+            if !emit_out("${e.status.as_str()}\t${e.target_path} -> ${e.source_path}\n") {
+                return 1
+            }
+        }
+        return 0
+    }
+
+    if do_unlink {
+        let (removed, kept) = cfg_mgr.unlink() catch {
+            std.sys.IoError { path, .. } => {
+                std.sys.Stdio.eprintln("Unlink failed: ${path}")
+                return 1
+            }
+        }
+        let mode_lbl = if run_mode == .DryRun { "[DRY RUN] Would remove" } else { "Removed" }
+        return if emit_out("${mode_lbl} ${removed} Term1zz symlink(s); preserved ${kept} user-modified path(s).\n") { 0 } else { 1 }
+    }
+
+    if batch {
+        return run_batch(d, cfg_mgr, run_mode, theme)
+    }
+
+    let pkg_names = []
+    for it in items {
+        if it.has_config() {
+            pkg_names.push(it.stow_package.clone())
+        }
+    }
+    let cache_warnings = []
+    let stow_cache = cache_config_packages(cfg_mgr, pkg_names, mut cache_warnings)
+    let opts = AppOptions {
+        run_mode: run_mode
+        conflict: conflict
+        blood_ui: blood_ui
+    }
+    let app = Term1zzApp.new(d, cfg_mgr.backup_dir, theme, opts, stow_cache, cache_warnings)
+
+    if plain_mode || ansi_mode || !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        let w = parse_u64_arg(pos, 0, 100)
+        let h = parse_u64_arg(pos, 1, 26)
+        let cat = parse_u64_arg(pos, 2, 0)
+        let cur = parse_u64_arg(pos, 3, 0)
+        let st = parse_u64_arg(pos, 4, 0)
+        if cat < app.categories.len() { app.active_cat_idx = cat }
+        app.cursor = cur
+        if st == 1 {
+            app.plan = .Some(app.build_cached_plan())
+            app.state = .Reviewing
+        } else if st == 2 {
+            app.state = .Finished
+        }
+        let area = batatui.rect(0, 0, w, h)
+        let term = batatui.Terminal {}
+        let f = term.frame(area)
+        app.render_to(mut f.buffer)
+        let out = if ansi_mode { term.flush(move f) } else { f.buffer.plain() }
+        return if emit_out(out) { 0 } else { 1 }
+    }
+
+    batatui.run_app(mut app, batatui.Options { tick_ms: 250 }) catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Error running Term1zz TUI: ${path}")
+            return 1
+        }
+    }
+
+    if app.pending_exec {
+        if app.plan is .Some(plan) {
+            let logs = []
+            let failed = false
+            plan.execute(cfg_mgr, mut logs) catch {
+                std.sys.IoError { path, .. } => {
+                    failed = true
+                    let _ = emit_logs(logs)
+                    std.sys.Stdio.eprintln("Execution failed: ${path}")
+                }
+            }
+            if failed { return 1 }
+            if !emit_logs(logs) { return 1 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc } {
+        run_cli()
+    }
+}

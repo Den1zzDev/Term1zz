@@ -1,0 +1,571 @@
+namespace term1zz
+
+// Blood-native dotfile manager: zero GNU stow dependency.
+// Tracks created symlinks in ~/.local/state/term1zz/state.tsv and
+// stores backups + manifest.tsv under ~/.local/state/term1zz/backups/<timestamp>/.
+
+@derive(Copy, Eq)
+pub enum ConflictPolicy {
+    KeepExisting
+    BackupAndReplace
+}
+
+@derive(Copy, Eq)
+pub enum RunMode {
+    Apply
+    DryRun
+}
+
+@derive(Copy, Eq)
+pub enum ActionType {
+    Link
+    Update
+    Skip
+    Keep
+    Backup
+}
+
+pub fn ActionType.as_str(a: ActionType) -> str {
+    match a {
+        .Link => "LINK"
+        .Update => "UPDATE"
+        .Skip => "SKIP"
+        .Keep => "KEEP"
+        .Backup => "BACKUP"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum LinkStatus {
+    Linked
+    Missing
+    Modified
+}
+
+pub fn LinkStatus.as_str(s: LinkStatus) -> str {
+    match s {
+        .Linked => "LINKED"
+        .Missing => "MISSING"
+        .Modified => "MODIFIED"
+    }
+}
+
+pub struct ManagedStatus {
+    pub target_path: str
+    pub source_path: str
+    pub status: LinkStatus
+}
+
+pub struct PlanItem {
+    pub source_path: str
+    pub target_path: str
+    pub action: ActionType
+    pub backup_path: str = ""
+    pub detail: str = ""
+}
+
+pub struct ConfigManager {
+    pub stow_dir: str
+    pub home_dir: str
+    pub state_file: str
+    pub backup_dir: str
+    pub run_mode: RunMode = .Apply
+    // Rice safety: KeepExisting never touches non-Term1zz files.
+    pub conflict: ConflictPolicy = .KeepExisting
+}
+
+pub fn make_timestamp_tag(now: std.time.Timestamp) -> str {
+    let base = std.time.format_civil(std.time.utc(now), "%Y%m%d-%H%M%S")
+    let sub_ns = if now.ns < 0 { 0 } else { (now.ns % 1000000000).to_u64() }
+    let ms = sub_ns / 1000000
+    let ms_txt = if ms < 10 {
+        "00${ms}"
+    } else if ms < 100 {
+        "0${ms}"
+    } else {
+        "${ms}"
+    }
+    "${base}-${ms_txt}"
+}
+
+pub fn ConfigManager.new(dotfiles_dir: str, home_dir: str, run_mode: RunMode, now: std.time.Timestamp) -> ConfigManager {
+    let tag = make_timestamp_tag(now)
+    let state_root = std.path.join(home_dir, ".local/state/term1zz")
+    ConfigManager {
+        stow_dir: dotfiles_dir.clone()
+        home_dir: home_dir.clone()
+        state_file: std.path.join(state_root, "state.tsv")
+        backup_dir: std.path.join(state_root, "backups/${tag}")
+        run_mode: run_mode
+        conflict: .KeepExisting
+    }
+}
+
+priv fn walk_files(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(dir)? {
+        let full = std.path.join(dir, e.name)
+        match e.kind {
+            .Dir => { walk_files(full, mut out)? }
+            .File | .Symlink | .Other => { out.push(full) }
+        }
+    }
+}
+
+priv fn rel_from(root: str, full: str) -> str {
+    let prefix = if root.ends_with("/") { root.clone() } else { "${root}/" }
+    if full.starts_with(prefix) {
+        return full[prefix.len()..full.len()].clone()
+    }
+    std.path.relative(root, full)
+}
+
+priv fn norm_path(p: str) -> str {
+    std.path.normalize(p)
+}
+
+priv fn symlink_matches(target_path: str, src_path: str) -> bool needs { std.sys.Fs } {
+    let dest = std.sys.Fs.read_link(target_path) catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    dest == src_path || norm_path(dest) == norm_path(src_path)
+}
+
+priv fn is_managed_symlink(target_path: str, stow_dir: str, state_map: Map<str, str>) -> bool needs { std.sys.Fs } {
+    let dest = std.sys.Fs.read_link(target_path) catch {
+        std.sys.IoError { .. } => { return false }
+    }
+    let norm_dest = norm_path(dest)
+    let norm_stow = norm_path(stow_dir)
+    if std.path.is_under_in(std.path.host_flavor(), norm_dest, norm_stow) {
+        return true
+    }
+    match state_map.lookup(target_path) {
+        .Some(recorded) => norm_dest == norm_path(recorded)
+        .None => false
+    }
+}
+
+priv fn read_tsv_pairs_strict(path: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: ep, .. } => {
+            if kind == .NotFound {
+                return []
+            }
+            fail std.sys.IoError { kind: kind, path: ep }
+        }
+        std.Malformed { .. } => {
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "malformed UTF-8 in ${path}" }
+        }
+    }
+    let out = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let tab = line.find("\t") catch {
+            NotFound => {
+                fail std.sys.IoError { kind: .Other { code: 22 }, path: "malformed TSV line in ${path}" }
+            }
+        }
+        let left = line[0..tab].clone()
+        let right = line[tab + 1..line.len()].clone()
+        if left.is_empty() || right.is_empty() {
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "empty TSV field in ${path}" }
+        }
+        out.push((left, right))
+    }
+    out
+}
+
+priv fn load_state_map(state_file: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let state_map = Map.new()
+    for pair in read_tsv_pairs_strict(state_file)? {
+        let (t, s) = pair
+        state_map.insert(t.clone(), s.clone())
+    }
+    state_map
+}
+
+priv fn write_lines_atomic(path: str, lines: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    ensure_parent(path)?
+    let body = if lines.is_empty() { "" } else { "${std.text.join(lines, "\n")}\n" }
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(body))?
+}
+
+priv fn write_state_pairs(path: str, pairs: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines = Vec.with_capacity(pairs.len())
+    for p in pairs {
+        let (k, v) = p
+        lines.push("${k}\t${v}")
+    }
+    write_lines_atomic(path, lines)?
+}
+
+priv fn flush_state_map(path: str, state_map: Map<str, str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pairs = []
+    for k in state_map.keys_view() {
+        if state_map.lookup(k) is .Some(v) {
+            pairs.push((k.clone(), v))
+        }
+    }
+    write_state_pairs(path, pairs)?
+}
+
+priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(parent) {
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent.clone())?
+        }
+    }
+}
+
+priv fn copy_entry(src: str, dst: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    ensure_parent(dst)?
+    let st = std.sys.Fs.lstat(src)?
+    if st.kind == .Symlink {
+        let link_target = std.sys.Fs.read_link(src)?
+        std.os.symlink(link_target, dst) catch {
+            e => { fail std.sys.IoError { kind: .Other { code: e.code }, path: "symlink copy failed: ${dst}" } }
+        }
+        return
+    }
+    if st.kind == .Dir {
+        std.sys.Fs.make_dir_all(dst)?
+        for entry in std.sys.Fs.list(src)? {
+            copy_entry(std.path.join(src, entry.name), std.path.join(dst, entry.name))?
+        }
+        return
+    }
+    let _ = std.sys.Fs.copy_file(src, dst)?
+}
+
+priv fn unique_backup_dir(base_dir: str) -> str needs { std.sys.Fs } {
+    let exists = std.sys.Fs.exists(base_dir) catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return base_dir.clone()
+    }
+    loop (n: u64 = 1) {
+        let candidate = "${base_dir}-${n}"
+        let c_exists = std.sys.Fs.exists(candidate) catch { std.sys.IoError { .. } => false }
+        if !c_exists {
+            return candidate
+        }
+        continue(n + 1)
+    }
+}
+
+pub fn ConfigManager.plan_package(m: ConfigManager, pkg_name: str) -> Vec<PlanItem> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resolved_stow = std.sys.Fs.resolve(m.stow_dir) catch { std.sys.IoError { .. } => norm_path(m.stow_dir) }
+    let pkg_root = std.path.join(resolved_stow, pkg_name)
+    let _ = std.sys.Fs.stat(pkg_root)?
+    let files = []
+    walk_files(pkg_root, mut files)?
+    let state_map = load_state_map(m.state_file) catch {
+        std.sys.IoError { .. } => Map.new()
+    }
+
+    let plan = Vec.with_capacity(files.len())
+    for src_path in files {
+        let rel = rel_from(pkg_root, src_path)
+        let target_path = std.path.join(m.home_dir, rel)
+        let exists = std.sys.Fs.exists(target_path)?
+        if !exists {
+            plan.push(PlanItem {
+                source_path: src_path.clone()
+                target_path: target_path
+                action: .Link
+                detail: "New link"
+            })
+            continue
+        }
+        let st = std.sys.Fs.lstat(target_path)?
+        if st.kind == .Symlink && symlink_matches(target_path, src_path) {
+            plan.push(PlanItem {
+                source_path: src_path.clone()
+                target_path: target_path
+                action: .Skip
+                detail: "Already linked to Term1zz"
+            })
+            continue
+        }
+        if st.kind == .Symlink && is_managed_symlink(target_path, resolved_stow, state_map) {
+            plan.push(PlanItem {
+                source_path: src_path.clone()
+                target_path: target_path
+                action: .Update
+                detail: "Update Term1zz symlink (e.g. theme override)"
+            })
+            continue
+        }
+        if m.conflict == .KeepExisting {
+            plan.push(PlanItem {
+                source_path: src_path.clone()
+                target_path: target_path
+                action: .Keep
+                backup_path: std.path.join(m.backup_dir, "${pkg_name}/${rel}")
+                detail: "Existing file kept"
+            })
+            continue
+        }
+        plan.push(PlanItem {
+            source_path: src_path.clone()
+            target_path: target_path
+            action: .Backup
+            backup_path: std.path.join(m.backup_dir, "${pkg_name}/${rel}")
+            detail: "Will backup existing file and link"
+        })
+    }
+    plan
+}
+
+pub fn resolve_action(item: PlanItem, conflict: ConflictPolicy) -> ActionType {
+    match item.action {
+        .Keep | .Backup => {
+            match conflict {
+                .KeepExisting => .Keep
+                .BackupAndReplace => .Backup
+            }
+        }
+        .Link => .Link
+        .Update => .Update
+        .Skip => .Skip
+    }
+}
+
+priv fn temp_sibling(path: str, tag: str) -> str {
+    let flavor = std.path.host_flavor()
+    let d = std.path.parent_in(flavor, path) catch { NotFound => "." }
+    let l = std.path.file_name_in(flavor, path) catch { NotFound => "entry" }
+    std.path.join(d, ".term1zz-${tag}-${l}")
+}
+
+priv fn place_symlink_safe(source_path: str, target_path: str, replace_existing: bool) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    ensure_parent(target_path)?
+    if !replace_existing {
+        std.os.symlink(source_path, target_path) catch {
+            e => { fail std.sys.IoError { kind: .Other { code: e.code }, path: "symlink failed: ${target_path}" } }
+        }
+        return
+    }
+    let staged_old = temp_sibling(target_path, "old")
+    let staged_old_exists = std.sys.Fs.exists(staged_old)?
+    if staged_old_exists {
+        std.sys.Fs.remove_tree(staged_old)?
+    }
+    std.sys.Fs.rename(target_path, staged_old)?
+    let restored = false
+    errdefer {
+        if !restored {
+            std.sys.Fs.rename(staged_old, target_path) ?? ()
+        }
+    }
+    std.os.symlink(source_path, target_path) catch {
+        e => { fail std.sys.IoError { kind: .Other { code: e.code }, path: "symlink failed: ${target_path}" } }
+    }
+    restored = true
+    std.sys.Fs.remove_tree(staged_old)?
+}
+
+pub fn ConfigManager.apply(m: ConfigManager, plan: Vec<PlanItem>) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if m.run_mode == .DryRun {
+        return
+    }
+    let state_map = load_state_map(m.state_file)?
+    let state_changed = false
+    let manifest_lines = []
+    let actual_backup_dir = unique_backup_dir(m.backup_dir)
+    let manifest_path = std.path.join(actual_backup_dir, "manifest.tsv")
+    errdefer {
+        if state_changed {
+            flush_state_map(m.state_file, state_map) ?? ()
+        }
+        if !manifest_lines.is_empty() {
+            write_lines_atomic(manifest_path, manifest_lines) ?? ()
+        }
+    }
+
+    for item in plan {
+        let action = resolve_action(item, m.conflict)
+        match action {
+            .Keep => { continue }
+            .Skip => {
+                if !state_map.contains(item.target_path) {
+                    state_map.insert(item.target_path.clone(), item.source_path.clone())
+                    state_changed = true
+                }
+                continue
+            }
+            .Backup => {
+                let rel_backup = if actual_backup_dir == m.backup_dir {
+                    item.backup_path.clone()
+                } else {
+                    std.path.join(actual_backup_dir, rel_from(m.backup_dir, item.backup_path))
+                }
+                copy_entry(item.target_path, rel_backup)?
+                manifest_lines.push("${rel_backup}\t${item.target_path}")
+                place_symlink_safe(item.source_path, item.target_path, true)?
+            }
+            .Update => {
+                place_symlink_safe(item.source_path, item.target_path, true)?
+            }
+            .Link => {
+                place_symlink_safe(item.source_path, item.target_path, false)?
+            }
+        }
+        state_map.insert(item.target_path.clone(), item.source_path.clone())
+        state_changed = true
+    }
+
+    if state_changed {
+        flush_state_map(m.state_file, state_map)?
+    }
+    if !manifest_lines.is_empty() {
+        write_lines_atomic(manifest_path, manifest_lines)?
+    }
+}
+
+pub fn ConfigManager.status(m: ConfigManager) -> Vec<ManagedStatus> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = []
+    for pair in read_tsv_pairs_strict(m.state_file)? {
+        let (target, source) = pair
+        let exists = std.sys.Fs.exists(target) catch { std.sys.IoError { .. } => false }
+        let st_kind: LinkStatus = if !exists {
+            .Missing
+        } else {
+            let st = std.sys.Fs.lstat(target) catch {
+                std.sys.IoError { .. } => {
+                    out.push(ManagedStatus { target_path: target.clone(), source_path: source.clone(), status: .Modified })
+                    continue
+                }
+            }
+            if st.kind == .Symlink && symlink_matches(target, source) {
+                .Linked
+            } else {
+                .Modified
+            }
+        }
+        out.push(ManagedStatus {
+            target_path: target.clone()
+            source_path: source.clone()
+            status: st_kind
+        })
+    }
+    out
+}
+
+// Removes ONLY symlinks recorded in state.tsv that still point at Term1zz's own source files.
+pub fn ConfigManager.unlink(m: ConfigManager) -> (u64, u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pairs = read_tsv_pairs_strict(m.state_file)?
+    let removed: u64 = 0
+    let kept: u64 = 0
+    let pruned: u64 = 0
+    let remaining = []
+    for pair in pairs {
+        let (target, source) = pair
+        let exists = std.sys.Fs.exists(target) catch { std.sys.IoError { .. } => false }
+        if !exists {
+            pruned += 1
+            continue
+        }
+        let st = std.sys.Fs.lstat(target)?
+        if st.kind == .Symlink && symlink_matches(target, source) {
+            if m.run_mode == .Apply {
+                std.sys.Fs.remove(target)?
+            }
+            removed += 1
+        } else {
+            // User modified or replaced it: NEVER touch it!
+            kept += 1
+            remaining.push((target.clone(), source.clone()))
+        }
+    }
+    if m.run_mode == .Apply && (removed > 0 || pruned > 0) {
+        write_state_pairs(m.state_file, remaining)?
+    }
+    (removed, kept)
+}
+
+// Restores every entry listed in <backup_dir>/manifest.tsv back to its original path
+// without destroying existing targets before backups are copied and verified.
+pub fn restore_backup(backup_dir: str, state_file: str, run_mode: RunMode) -> u64 needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let manifest_path = std.path.join(backup_dir, "manifest.tsv")
+    let pairs = read_tsv_pairs_strict(manifest_path)?
+    if pairs.is_empty() {
+        fail std.sys.IoError { kind: .NotFound, path: manifest_path }
+    }
+    let norm_bkp_root = std.sys.Fs.resolve(backup_dir) catch { std.sys.IoError { .. } => norm_path(backup_dir) }
+
+    // Pre-validate every backup entry before modifying any file.
+    for pair in pairs {
+        let (bkp_path, orig_target) = pair
+        if !std.path.is_abs_in(std.path.host_flavor(), orig_target) {
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "non-absolute target in manifest: ${orig_target}" }
+        }
+        let bkp_parent = std.path.parent_in(std.path.host_flavor(), bkp_path) catch {
+            NotFound => {
+                fail std.sys.IoError { kind: .Other { code: 22 }, path: "invalid backup path in manifest: ${bkp_path}" }
+            }
+        }
+        let resolved_parent = std.sys.Fs.resolve(bkp_parent) catch {
+            std.sys.IoError { .. } => {
+                fail std.sys.IoError { kind: .NotFound, path: "missing backup directory for: ${bkp_path}" }
+            }
+        }
+        if !std.path.is_under_in(std.path.host_flavor(), resolved_parent, norm_bkp_root) && resolved_parent != norm_bkp_root {
+            fail std.sys.IoError { kind: .Other { code: 22 }, path: "backup entry escapes backup dir: ${bkp_path}" }
+        }
+        if !(std.sys.Fs.exists(bkp_path)?) {
+            fail std.sys.IoError { kind: .NotFound, path: "missing backup entry: ${bkp_path}" }
+        }
+    }
+
+    let state_map = if !state_file.is_empty() && run_mode == .Apply {
+        load_state_map(state_file)?
+    } else {
+        Map.new()
+    }
+    let state_changed = false
+    let count: u64 = 0
+
+    for pair in pairs {
+        let (bkp_path, orig_target) = pair
+        if run_mode == .DryRun {
+            count += 1
+            continue
+        }
+        let staged_new = temp_sibling(orig_target, "restore")
+        if std.sys.Fs.exists(staged_new)? {
+            std.sys.Fs.remove_tree(staged_new)?
+        }
+        errdefer { std.sys.Fs.remove_tree(staged_new) ?? () }
+        copy_entry(bkp_path, staged_new)?
+
+        let had_existing = std.sys.Fs.exists(orig_target)?
+        let staged_old = temp_sibling(orig_target, "prev")
+        if had_existing {
+            if std.sys.Fs.exists(staged_old)? {
+                std.sys.Fs.remove_tree(staged_old)?
+            }
+            std.sys.Fs.rename(orig_target, staged_old)?
+        }
+        let swapped = false
+        errdefer {
+            if had_existing && !swapped {
+                std.sys.Fs.rename(staged_old, orig_target) ?? ()
+            }
+        }
+        std.sys.Fs.rename(staged_new, orig_target)?
+        swapped = true
+        if had_existing {
+            std.sys.Fs.remove_tree(staged_old)?
+        }
+        if state_map.remove(orig_target).is_some() {
+            state_changed = true
+        }
+        count += 1
+    }
+
+    if run_mode == .Apply && state_changed && !state_file.is_empty() {
+        flush_state_map(state_file, state_map)?
+    }
+    count
+}

@@ -1,0 +1,576 @@
+namespace term1zz
+
+@derive(Copy, Eq, Hash)
+pub enum Category {
+    Shells
+    Multiplex
+    Coreutils
+    EditorsGit
+    Terminals
+    Themes
+    Utils
+}
+
+pub fn Category.label(c: Category) -> str {
+    match c {
+        .Shells => "Shells & Prompts"
+        .Multiplex => "Multiplexers"
+        .Coreutils => "CLI Core Replacements"
+        .EditorsGit => "Editors & Git"
+        .Terminals => "Terminals & Fonts"
+        .Themes => "Theming"
+        .Utils => "Productivity & Cheatsheets"
+    }
+}
+
+pub fn Category.short_label(c: Category) -> str {
+    match c {
+        .Shells => "Shells"
+        .Multiplex => "Mux"
+        .Coreutils => "Coreutils"
+        .EditorsGit => "Editors"
+        .Terminals => "Terminals"
+        .Themes => "Themes"
+        .Utils => "Utils"
+    }
+}
+
+// Flat zero-allocation package mapping: avoids heap-allocated HashMaps at startup.
+pub struct PackageMap {
+    pub moss: str = ""
+    pub pacman: str = ""
+    pub dnf: str = ""
+    pub apt: str = ""
+    pub apk: str = ""
+    pub zypper: str = ""
+    pub xbps: str = ""
+    pub brew: str = ""
+}
+
+pub fn PackageMap.all(name: str) -> PackageMap {
+    PackageMap {
+        moss: name.clone()
+        pacman: name.clone()
+        dnf: name.clone()
+        apt: name.clone()
+        apk: name.clone()
+        zypper: name.clone()
+        xbps: name.clone()
+        brew: name.clone()
+    }
+}
+
+pub fn PackageMap.lookup(m: PackageMap, pm: PackageManager) -> Option<str> {
+    let p = match pm {
+        .Moss => m.moss
+        .Pacman => m.pacman
+        .Dnf => m.dnf
+        .Apt => m.apt
+        .Apk => m.apk
+        .Zypper => m.zypper
+        .Xbps => m.xbps
+        .Brew => m.brew
+        .Unknown => ""
+    }
+    if p.is_empty() { .None } else { .Some(p.clone()) }
+}
+
+pub struct Item {
+    pub id: str
+    pub name: str
+    pub description: str
+    pub category: Category
+    pub packages: PackageMap = PackageMap {}
+    pub fallback_repo: str = ""
+    pub stow_package: str = ""
+    pub custom_script: str = ""
+    pub custom_script_fallback: bool = false
+    pub default_selected: bool = false
+    pub post_install_notes: str = ""
+}
+
+pub fn Item.package_for(it: Item, pm: PackageManager) -> Option<str> {
+    it.packages.lookup(pm)
+}
+
+pub fn Item.has_config(it: Item) -> bool {
+    !it.stow_package.is_empty()
+}
+
+pub fn all_categories() -> Vec<Category> {
+    [.Shells, .Multiplex, .Coreutils, .EditorsGit, .Terminals, .Themes, .Utils]
+}
+
+pub fn catalog_items() -> Vec<Item> {
+    [
+        // 1. Shells & Prompts
+        Item {
+            id: "fish"
+            name: "Fish Shell"
+            description: "Interactive command-line shell with autosuggestions and syntax highlighting"
+            category: .Shells
+            packages: PackageMap { xbps: "fish-shell", ..PackageMap.all("fish") }
+            stow_package: "fish"
+            default_selected: true
+            post_install_notes: "Pre-configured with completions, aliases, yazi cd wrapper, and theme integration."
+        }
+        Item {
+            id: "starship"
+            name: "Starship Prompt"
+            description: "Minimal, fast, and customizable prompt for any shell"
+            category: .Shells
+            packages: PackageMap.all("starship")
+            fallback_repo: "starship/starship"
+            stow_package: "starship"
+            default_selected: true
+        }
+        Item {
+            id: "fisher"
+            name: "Fisher Plugins (Fish)"
+            description: "Plugin manager for Fish installing fzf.fish and autopair"
+            category: .Shells
+            custom_script: "if command -v fish >/dev/null 2>&1; then fish -c 'curl -fsSL https://raw.githubusercontent.com/jorgebucaran/fisher/main/functions/fisher.fish | source && fisher install jorgebucaran/fisher PatrickF1/fzf.fish jorgebucaran/autopair'; fi"
+            default_selected: true
+            post_install_notes: "Bootstraps Fisher and recommended plugins directly inside Fish."
+        }
+        Item {
+            id: "zsh"
+            name: "Zsh Shell"
+            description: "Powerful shell with extensive customization and plugin support"
+            category: .Shells
+            packages: PackageMap.all("zsh")
+            stow_package: "zsh"
+            default_selected: false
+        }
+        Item {
+            id: "nushell"
+            name: "Nushell"
+            description: "Modern shell that treats command output as structured data tables"
+            category: .Shells
+            packages: PackageMap { moss: "nushell", pacman: "nushell", dnf: "nushell", apk: "nushell", brew: "nushell" }
+            fallback_repo: "nushell/nushell"
+            stow_package: "nushell"
+            default_selected: false
+        }
+
+        // 2. Multiplexers
+        Item {
+            id: "zellij"
+            name: "Zellij"
+            description: "Terminal workspace with tabs, panes, floating windows, and layouts"
+            category: .Multiplex
+            packages: PackageMap { moss: "zellij", pacman: "zellij", dnf: "zellij", apk: "zellij", xbps: "zellij", brew: "zellij" }
+            fallback_repo: "zellij-org/zellij"
+            stow_package: "zellij"
+            default_selected: true
+            post_install_notes: "Configured with Alt-key navigation and custom layouts."
+        }
+        Item {
+            id: "tmux"
+            name: "tmux"
+            description: "Terminal multiplexer with session persistence and detachment"
+            category: .Multiplex
+            packages: PackageMap.all("tmux")
+            default_selected: false
+        }
+        Item {
+            id: "sesh"
+            name: "sesh"
+            description: "Smart tmux session manager powered by zoxide and fzf"
+            category: .Multiplex
+            packages: PackageMap { pacman: "sesh", brew: "sesh" }
+            fallback_repo: "joshmedeski/sesh"
+            default_selected: false
+        }
+
+        // 3. CLI Core Replacements
+        Item {
+            id: "eza"
+            name: "eza (modern ls)"
+            description: "Modern replacement for ls with colors, icons, git status, and tree view"
+            category: .Coreutils
+            packages: PackageMap.all("eza")
+            fallback_repo: "eza-community/eza"
+            default_selected: true
+        }
+        Item {
+            id: "bat"
+            name: "bat (modern cat)"
+            description: "Cat clone with syntax highlighting, git integration, and paging"
+            category: .Coreutils
+            packages: PackageMap.all("bat")
+            fallback_repo: "sharkdp/bat"
+            default_selected: true
+        }
+        Item {
+            id: "fd"
+            name: "fd (modern find)"
+            description: "Fast, user-friendly alternative to find"
+            category: .Coreutils
+            packages: PackageMap { dnf: "fd-find", apt: "fd-find", ..PackageMap.all("fd") }
+            fallback_repo: "sharkdp/fd"
+            default_selected: true
+        }
+        Item {
+            id: "ripgrep"
+            name: "ripgrep (rg)"
+            description: "Recursive line search that respects gitignore by default"
+            category: .Coreutils
+            packages: PackageMap.all("ripgrep")
+            fallback_repo: "BurntSushi/ripgrep"
+            default_selected: true
+        }
+        Item {
+            id: "zoxide"
+            name: "zoxide (smarter cd)"
+            description: "Learns visited paths to jump directories in few keystrokes"
+            category: .Coreutils
+            packages: PackageMap.all("zoxide")
+            fallback_repo: "ajeetdsouza/zoxide"
+            default_selected: true
+        }
+        Item {
+            id: "fzf"
+            name: "fzf"
+            description: "General-purpose command-line fuzzy finder"
+            category: .Coreutils
+            packages: PackageMap.all("fzf")
+            fallback_repo: "junegunn/fzf"
+            default_selected: true
+        }
+        Item {
+            id: "dust"
+            name: "dust (visual du)"
+            description: "Intuitive graphical disk usage auditor in the terminal"
+            category: .Coreutils
+            packages: PackageMap { moss: "dust", pacman: "dust", dnf: "dust", apk: "dust", zypper: "dust", xbps: "dust", brew: "dust" }
+            fallback_repo: "bootandy/dust"
+            default_selected: true
+        }
+        Item {
+            id: "btop"
+            name: "btop"
+            description: "Resource monitor displaying CPU, memory, disks, network, and processes"
+            category: .Coreutils
+            packages: PackageMap.all("btop")
+            fallback_repo: "aristocratos/btop"
+            default_selected: true
+        }
+        Item {
+            id: "yazi"
+            name: "yazi"
+            description: "Fast terminal file manager with async I/O and image previews"
+            category: .Coreutils
+            packages: PackageMap { moss: "yazi", pacman: "yazi", dnf: "yazi", apk: "yazi", brew: "yazi" }
+            fallback_repo: "sxyazi/yazi"
+            default_selected: true
+        }
+        Item {
+            id: "jq"
+            name: "jq"
+            description: "Lightweight command-line JSON processor"
+            category: .Coreutils
+            packages: PackageMap.all("jq")
+            fallback_repo: "jqlang/jq"
+            default_selected: true
+        }
+        Item {
+            id: "yq"
+            name: "yq"
+            description: "Portable YAML, JSON, XML, and TOML processor"
+            category: .Coreutils
+            packages: PackageMap { pacman: "go-yq", dnf: "yq", apk: "yq", zypper: "yq", xbps: "yq", brew: "yq" }
+            fallback_repo: "mikefarah/yq"
+            default_selected: false
+        }
+        Item {
+            id: "sd"
+            name: "sd (modern sed)"
+            description: "Intuitive find & replace CLI using standard regex syntax"
+            category: .Coreutils
+            packages: PackageMap { pacman: "sd", dnf: "sd", apk: "sd", zypper: "sd", xbps: "sd", brew: "sd" }
+            fallback_repo: "chmln/sd"
+            default_selected: false
+        }
+        Item {
+            id: "procs"
+            name: "procs (modern ps)"
+            description: "Colorized, searchable replacement for ps with tree view"
+            category: .Coreutils
+            packages: PackageMap { pacman: "procs", dnf: "procs", apk: "procs", xbps: "procs", brew: "procs" }
+            fallback_repo: "dalance/procs"
+            default_selected: false
+        }
+        Item {
+            id: "tokei"
+            name: "tokei"
+            description: "Blazingly fast code line counter grouped by language"
+            category: .Coreutils
+            packages: PackageMap { pacman: "tokei", dnf: "tokei", apt: "tokei", apk: "tokei", xbps: "tokei", brew: "tokei" }
+            fallback_repo: "XAMPPRocky/tokei"
+            default_selected: false
+        }
+        Item {
+            id: "tealdeer"
+            name: "tealdeer (tldr)"
+            description: "Fast Rust implementation of tldr community command examples"
+            category: .Coreutils
+            packages: PackageMap { pacman: "tealdeer", dnf: "tealdeer", apt: "tealdeer", apk: "tealdeer", xbps: "tealdeer", brew: "tealdeer" }
+            fallback_repo: "tealdeer-rs/tealdeer"
+            default_selected: false
+        }
+        Item {
+            id: "hyperfine"
+            name: "hyperfine"
+            description: "Statistical command-line benchmarking tool with warmup runs"
+            category: .Coreutils
+            packages: PackageMap { moss: "hyperfine", pacman: "hyperfine", dnf: "hyperfine", apt: "hyperfine", apk: "hyperfine", zypper: "hyperfine", xbps: "hyperfine", brew: "hyperfine" }
+            fallback_repo: "sharkdp/hyperfine"
+            default_selected: false
+        }
+
+        // 4. Editors & Git
+        Item {
+            id: "micro"
+            name: "Micro Editor"
+            description: "Intuitive terminal text editor with mouse support and keybindings"
+            category: .EditorsGit
+            packages: PackageMap.all("micro")
+            fallback_repo: "zyedidia/micro"
+            stow_package: "micro"
+            default_selected: true
+        }
+        Item {
+            id: "gitui"
+            name: "GitUI"
+            description: "Fast terminal interface for git operations written in Rust"
+            category: .EditorsGit
+            packages: PackageMap { moss: "gitui", pacman: "gitui", dnf: "gitui", apk: "gitui", xbps: "gitui", brew: "gitui" }
+            fallback_repo: "extrawurst/gitui"
+            default_selected: true
+        }
+        Item {
+            id: "lazygit"
+            name: "lazygit"
+            description: "Terminal UI for git commands with visual branch management"
+            category: .EditorsGit
+            packages: PackageMap { moss: "lazygit", pacman: "lazygit", dnf: "lazygit", apt: "lazygit", zypper: "lazygit", brew: "lazygit" }
+            fallback_repo: "jesseduffield/lazygit"
+            default_selected: false
+        }
+        Item {
+            id: "delta"
+            name: "git-delta"
+            description: "Syntax-highlighting pager for git, diff, and grep output"
+            category: .EditorsGit
+            packages: PackageMap { moss: "git-delta", pacman: "git-delta", dnf: "git-delta", apt: "git-delta", apk: "delta", zypper: "git-delta", xbps: "delta", brew: "git-delta" }
+            fallback_repo: "dandavison/delta"
+            default_selected: true
+        }
+        Item {
+            id: "neovim"
+            name: "Neovim"
+            description: "Hyperextensible Vim-based text editor with Lua and LSP"
+            category: .EditorsGit
+            packages: PackageMap { xbps: "neovim", ..PackageMap.all("neovim") }
+            fallback_repo: "neovim/neovim"
+            default_selected: false
+        }
+        Item {
+            id: "helix"
+            name: "Helix"
+            description: "Post-modern modal editor with built-in tree-sitter and LSP"
+            category: .EditorsGit
+            packages: PackageMap { moss: "helix", pacman: "helix", dnf: "helix", apk: "helix", zypper: "helix", xbps: "helix", brew: "helix" }
+            fallback_repo: "helix-editor/helix"
+            default_selected: false
+        }
+        Item {
+            id: "difftastic"
+            name: "difftastic"
+            description: "Structural diff tool that compares files by syntax tree"
+            category: .EditorsGit
+            packages: PackageMap { pacman: "difftastic", dnf: "difftastic", apk: "difftastic", xbps: "difftastic", brew: "difftastic" }
+            fallback_repo: "Wilfred/difftastic"
+            default_selected: false
+        }
+
+        // 5. Terminals & Fonts
+        Item {
+            id: "ghostty"
+            name: "Ghostty"
+            description: "GPU-accelerated terminal emulator with native tabs and font features"
+            category: .Terminals
+            packages: PackageMap { moss: "ghostty", pacman: "ghostty", brew: "--cask ghostty" }
+            fallback_repo: "ghostty-org/ghostty"
+            stow_package: "ghostty"
+            default_selected: true
+        }
+        Item {
+            id: "kitty"
+            name: "Kitty"
+            description: "Fast, feature-rich GPU terminal with image graphics protocol"
+            category: .Terminals
+            packages: PackageMap { brew: "--cask kitty", ..PackageMap.all("kitty") }
+            fallback_repo: "kovidgoyal/kitty"
+            default_selected: false
+        }
+        Item {
+            id: "alacritty"
+            name: "Alacritty"
+            description: "Minimal, cross-platform OpenGL terminal emulator"
+            category: .Terminals
+            packages: PackageMap { brew: "--cask alacritty", ..PackageMap.all("alacritty") }
+            fallback_repo: "alacritty/alacritty"
+            default_selected: false
+        }
+        Item {
+            id: "wezterm"
+            name: "WezTerm"
+            description: "GPU-accelerated terminal and multiplexer configured in Lua"
+            category: .Terminals
+            packages: PackageMap { pacman: "wezterm", apk: "wezterm", xbps: "wezterm", brew: "--cask wezterm" }
+            fallback_repo: "wezterm/wezterm"
+            default_selected: false
+        }
+        Item {
+            id: "nerdfonts"
+            name: "JetBrainsMono Nerd Font"
+            description: "Installs JetBrainsMono Nerd Font for powerline symbols and terminal icons"
+            category: .Terminals
+            packages: PackageMap {
+                pacman: "ttf-jetbrains-mono-nerd"
+                dnf: "jetbrains-mono-fonts-all"
+                apt: "fonts-jetbrains-mono"
+                brew: "--cask font-jetbrains-mono-nerd-font"
+            }
+            custom_script: r#"if [ "$(uname)" = "Darwin" ]; then FONT_DIR="$HOME/Library/Fonts"; else FONT_DIR="$HOME/.local/share/fonts/JetBrainsMono"; fi; mkdir -p "$FONT_DIR"; if [ ! -f "$FONT_DIR/JetBrainsMonoNerdFont-Regular.ttf" ]; then TMP_F="$(mktemp -d 2>/dev/null || mktemp -d -t font)"; trap 'rm -rf "$TMP_F"' EXIT; curl -fsSL https://github.com/ryanoasis/nerd-fonts/releases/latest/download/JetBrainsMono.tar.xz -o "$TMP_F/font.tar.xz" && tar -xf "$TMP_F/font.tar.xz" -C "$FONT_DIR"; if command -v fc-cache >/dev/null 2>&1; then fc-cache -f "$FONT_DIR" >/dev/null 2>&1 || true; fi; fi"#
+            custom_script_fallback: true
+            default_selected: true
+            post_install_notes: "Installs into user font directory and refreshes cache."
+        }
+
+        // 6. Theming (never clobbers existing files unless --overwrite / 'o' is enabled)
+        Item {
+            id: "theme-catppuccin"
+            name: "Catppuccin"
+            description: "Mocha palette across terminal tools and editors"
+            category: .Themes
+            stow_package: "theme-catppuccin"
+            default_selected: false
+            post_install_notes: "Applies Catppuccin Mocha to Ghostty, Fish, Starship, Zellij, Micro, Bat, and Fastfetch."
+        }
+        Item {
+            id: "theme-everforest"
+            name: "Everforest"
+            description: "Warm green dark palette across terminal tools"
+            category: .Themes
+            stow_package: "theme-everforest"
+            default_selected: false
+            post_install_notes: "Applies Everforest Dark to Ghostty, Fish, Starship, Zellij, Micro, Bat, and Fastfetch."
+        }
+        Item {
+            id: "theme-tokyonight"
+            name: "Tokyo Night"
+            description: "Cool dark blue palette across terminal tools"
+            category: .Themes
+            stow_package: "theme-tokyonight"
+            default_selected: false
+            post_install_notes: "Applies Tokyo Night to Ghostty, Fish, Starship, Zellij, Micro, Bat, and Fastfetch."
+        }
+        Item {
+            id: "theme-blood"
+            name: "Blood"
+            description: "Dark ground with muted crimson accents"
+            category: .Themes
+            stow_package: "theme-blood"
+            default_selected: false
+            post_install_notes: "Applies Blood theme to Ghostty, Fish, Starship, Zellij, Micro, Bat, and Fastfetch."
+        }
+
+        // 7. Productivity & Cheatsheets
+        Item {
+            id: "fastfetch"
+            name: "fastfetch"
+            description: "Fast, customizable system information display"
+            category: .Utils
+            packages: PackageMap.all("fastfetch")
+            fallback_repo: "fastfetch-cli/fastfetch"
+            stow_package: "fastfetch"
+            default_selected: true
+        }
+        Item {
+            id: "navi"
+            name: "navi"
+            description: "Interactive cheatsheet searcher using fzf"
+            category: .Utils
+            packages: PackageMap { pacman: "navi", brew: "navi" }
+            fallback_repo: "denisidoro/navi"
+            stow_package: "navi"
+            default_selected: false
+        }
+        Item {
+            id: "atuin"
+            name: "Atuin"
+            description: "Searchable shell history backed by SQLite"
+            category: .Utils
+            packages: PackageMap { moss: "atuin", pacman: "atuin", dnf: "atuin", apk: "atuin", brew: "atuin" }
+            fallback_repo: "atuinsh/atuin"
+            default_selected: false
+        }
+        Item {
+            id: "xh"
+            name: "xh"
+            description: "User-friendly HTTP client with concise syntax and colors"
+            category: .Utils
+            packages: PackageMap { pacman: "xh", apk: "xh", brew: "xh" }
+            fallback_repo: "ducaale/xh"
+            default_selected: false
+        }
+        Item {
+            id: "just"
+            name: "just"
+            description: "Modern command runner for project recipes and workflows"
+            category: .Utils
+            packages: PackageMap { moss: "just", pacman: "just", dnf: "just", apt: "just", apk: "just", zypper: "just", xbps: "just", brew: "just" }
+            fallback_repo: "casey/just"
+            default_selected: false
+        }
+        Item {
+            id: "mise"
+            name: "mise"
+            description: "Polyglot dev tool version manager and environment loader"
+            category: .Utils
+            packages: PackageMap { moss: "mise", pacman: "mise", dnf: "mise", apk: "mise", brew: "mise" }
+            fallback_repo: "jdx/mise"
+            default_selected: false
+        }
+        Item {
+            id: "direnv"
+            name: "direnv"
+            description: "Automatically loads and unloads per-directory environment variables"
+            category: .Utils
+            packages: PackageMap.all("direnv")
+            fallback_repo: "direnv/direnv"
+            default_selected: false
+        }
+        Item {
+            id: "bottom"
+            name: "bottom (btm)"
+            description: "Customizable graphical process and system monitor"
+            category: .Utils
+            packages: PackageMap { pacman: "bottom", dnf: "bottom", apk: "bottom", xbps: "bottom", brew: "bottom" }
+            fallback_repo: "ClementTsang/bottom"
+            default_selected: false
+        }
+        Item {
+            id: "glow"
+            name: "glow"
+            description: "Render Markdown files cleanly on the command line"
+            category: .Utils
+            packages: PackageMap { pacman: "glow", dnf: "glow", apk: "glow", zypper: "glow", xbps: "glow", brew: "glow" }
+            fallback_repo: "charmbracelet/glow"
+            default_selected: false
+        }
+    ]
+}

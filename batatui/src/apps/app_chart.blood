@@ -1,0 +1,93 @@
+namespace batatui
+
+priv fn chart_axis(title: str, lo: f64, hi: f64, first: str, middle: str,last: str) -> Axis {
+    Axis { min: lo,max: hi,title: line(title), style: fg(muted()),
+        labels: [rich([span(first,mods(BOLD))]),line(middle),rich([span(last,mods(BOLD))])] }
+}
+priv fn chart_panel(mut b: Buffer,r: Rect,title: str) -> Rect {
+    let block = Block { title: title.clone(),title_alignment: .Center,title_style: Style { fg: coral(),add: BOLD } }
+    block.render(r,mut b)
+    block.inner(r)
+}
+priv fn signal(tick: u64, step: f64, period: f64, scale: f64, count: u64) -> Vec<Point> {
+    let data: Vec<Point> = []
+    let x = 0.0
+    // Keep repeated-addition rounding for the sliding data window.
+    let skip = min(tick,10000)*count
+    for _ in 0..skip { x += step }
+    x += sub(tick,10000).to_f64()
+    for _ in 0..200 {
+        data.push(point(x,(x/period).sin()*scale))
+        x += step
+    }
+    data
+}
+priv fn chart_app(mut b: Buffer,t: u64) {
+    let rows = split(b.area,.Vertical,[.Fill(1),.Fill(1)],0)
+    let top = split(rows[0],.Horizontal,[.Fill(1),.Length(29)],0)
+    let bottom = split(rows[1],.Horizontal,[.Fill(1),.Fill(1)],0)
+    let wave = Chart {
+        x: chart_axis("X Axis",t.to_f64(),t.to_f64()+20.0,"$t","${t+10}","${t+20}")
+        y: chart_axis("Y Axis",-20.0,20.0,"-20","0","20")
+        datasets: [
+            Dataset { name: .Some(line("data2")),style: fg(coral()), data: signal(t,0.2,3.0,18.0,5) },
+            Dataset { name: .Some(line("data3")),style: fg(peach()), marker: .Braille,data: signal(t,0.1,2.0,10.0,10) }
+        ]
+    }
+    let wave_area = panel(mut b,top[0],"")
+    wave.render(wave_area,mut b)
+    let values: Vec<f64> = [0.4,2.9,13.5,41.1,80.1,100.0,80.1,41.1,13.5,2.9,0.4]
+    let bars = Dataset { marker: .HalfBlock,graph: .Bar,style: fg(scarlet()) }
+    for i in 0..values.len() { bars.data.push(point(i.to_f64()*10.0,values[i])) }
+    let axis = chart_axis("",0.0,100.0,"0","50","100.0")
+    let area = chart_panel(mut b,top[1],"Bar chart")
+    Chart { x: axis.clone(),y: axis,datasets: [move bars] }.render(area,mut b)
+    let line_area = chart_panel(mut b,bottom[0],"Line chart")
+    Chart {
+        x: chart_axis("X Axis",0.0,5.0,"0","2.5","5.0")
+        y: chart_axis("Y Axis",0.0,5.0,"0","2.5","5.0")
+        legend: .Some(.TopLeft),legend_width: .Ratio(1,2),legend_height: .Ratio(1,2)
+        datasets: [Dataset { graph: .Line,marker: .Braille,style: fg(peach()),data: [point(1.0,1.0),point(4.0,4.0)],
+            name: .Some(rich([span("Line from only 2 points",mods(ITALIC))])) }]
+    }.render(line_area,mut b)
+    let scatter_area = chart_panel(mut b,bottom[1],"Scatter chart")
+    Chart {
+        x: Axis { title: line("Year"),min: 1960.0,max: 2020.0,style: fg(muted()),labels: [line("1960"),line("1990"),line("2020")] }
+        y: Axis { title: line("Cost"),max: 75000.0,style: fg(muted()),labels: [line("0"),line("37 500"),line("75 000")] }
+        legend_width: .Ratio(1,2),legend_height: .Ratio(1,2)
+        datasets: [
+            Dataset { name: .Some(line("Heavy")),style: fg(peach()),data: heavy_payload() },
+            Dataset { name: .Some(rich([span("Medium",mods(UNDERLINED))])),style: fg(cream()),marker: .Custom(215),data: medium_payload() },
+            Dataset { name: .Some(line("Small")),style: fg(coral()),marker: .Custom(43),data: small_payload() }
+        ]
+    }.render(scatter_area,mut b)
+}
+priv fn heavy_payload() -> Vec<Point> {
+    [
+        point(1965.0,8200.0),point(1967.0,5400.0),point(1981.0,65400.0),point(1989.0,30800.0),
+        point(1997.0,10200.0),point(2004.0,11600.0),point(2014.0,4500.0),point(2016.0,7900.0),
+        point(2018.0,1500.0),
+    ]
+}
+priv fn medium_payload() -> Vec<Point> {
+    [
+        point(1963.0,29500.0),point(1964.0,30600.0),point(1965.0,177900.0),point(1965.0,21000.0),
+        point(1966.0,17900.0),point(1966.0,8400.0),point(1975.0,17500.0),point(1982.0,8300.0),
+        point(1985.0,5100.0),point(1988.0,18300.0),point(1990.0,38800.0),point(1990.0,9900.0),
+        point(1991.0,18700.0),point(1992.0,9100.0),point(1994.0,10500.0),point(1994.0,8500.0),
+        point(1994.0,8700.0),point(1997.0,6200.0),point(1999.0,18000.0),point(1999.0,7600.0),
+        point(1999.0,8900.0),point(1999.0,9600.0),point(2000.0,16000.0),point(2001.0,10000.0),
+        point(2002.0,10400.0),point(2002.0,8100.0),point(2010.0,2600.0),point(2013.0,13600.0),
+        point(2017.0,8000.0),
+    ]
+}
+priv fn small_payload() -> Vec<Point> {
+    [
+        point(1961.0,118500.0),point(1962.0,14900.0),point(1975.0,21400.0),point(1980.0,32800.0),
+        point(1988.0,31100.0),point(1990.0,41100.0),point(1993.0,23600.0),point(1994.0,20600.0),
+        point(1994.0,34600.0),point(1996.0,50600.0),point(1997.0,19200.0),point(1997.0,45800.0),
+        point(1998.0,19100.0),point(2000.0,73100.0),point(2003.0,11200.0),point(2008.0,12600.0),
+        point(2010.0,30500.0),point(2012.0,20000.0),point(2013.0,10600.0),point(2013.0,34500.0),
+        point(2015.0,10600.0),point(2018.0,23100.0),point(2019.0,17300.0),
+    ]
+}

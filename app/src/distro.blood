@@ -1,0 +1,357 @@
+namespace term1zz
+
+@derive(Copy, Eq, Hash)
+pub enum PackageManager {
+    Moss
+    Pacman
+    Dnf
+    Apt
+    Apk
+    Zypper
+    Xbps
+    Brew
+    Unknown
+}
+
+pub fn PackageManager.as_str(pm: PackageManager) -> str {
+    match pm {
+        .Moss => "moss"
+        .Pacman => "pacman"
+        .Dnf => "dnf"
+        .Apt => "apt"
+        .Apk => "apk"
+        .Zypper => "zypper"
+        .Xbps => "xbps"
+        .Brew => "brew"
+        .Unknown => "unknown"
+    }
+}
+
+@derive(Copy, Eq)
+pub enum Escalator {
+    None
+    Root
+    Run0
+    Sudo
+    Doas
+}
+
+pub fn Escalator.as_str(esc: Escalator) -> str {
+    match esc {
+        .None => ""
+        .Root => "root"
+        .Run0 => "run0"
+        .Sudo => "sudo"
+        .Doas => "doas"
+    }
+}
+
+pub struct DistroInfo {
+    pub os: str = "linux"
+    pub arch: str = "x86_64"
+    pub distro_id: str = "linux"
+    pub distro_name: str = "Linux"
+    pub pm: PackageManager = .Unknown
+    pub escalator: Escalator = .None
+    pub is_root: bool = false
+    pub brew_bin: str = "brew"
+    pub home_dir: str = ""
+    pub config_dir: str = ""
+}
+
+pub fn DistroInfo.format_summary(i: DistroInfo) -> str {
+    let name = if !i.distro_name.is_empty() {
+        i.distro_name.clone()
+    } else if !i.distro_id.is_empty() {
+        i.distro_id.clone()
+    } else {
+        i.os.clone()
+    }
+    let esc = if i.escalator != .None {
+        i.escalator.as_str()
+    } else if i.pm == .Brew {
+        "none (brew)"
+    } else if i.is_root {
+        "root"
+    } else {
+        "none"
+    }
+    "${name} (${i.arch}) | Package manager: ${i.pm.as_str()} | Elevation: ${esc}"
+}
+
+pub fn DistroInfo.install_command(i: DistroInfo, packages: Vec<str>) -> Vec<str> {
+    if packages.is_empty() {
+        return []
+    }
+    let cmd = Vec.with_capacity(packages.len() + 6)
+    if !i.is_root && i.pm != .Brew {
+        match i.escalator {
+            .Run0 => {
+                cmd.push("run0")
+                cmd.push("--background=")
+            }
+            .Sudo => { cmd.push("sudo") }
+            .Doas => { cmd.push("doas") }
+            .None | .Root => {}
+        }
+    }
+    match i.pm {
+        .Moss => {
+            cmd.push("moss")
+            cmd.push("install")
+            cmd.push("-y")
+        }
+        .Pacman => {
+            cmd.push("pacman")
+            cmd.push("-S")
+            cmd.push("--needed")
+            cmd.push("--noconfirm")
+        }
+        .Dnf => {
+            cmd.push("dnf")
+            cmd.push("install")
+            cmd.push("-y")
+        }
+        .Apt => {
+            cmd.push("apt-get")
+            cmd.push("install")
+            cmd.push("-y")
+        }
+        .Apk => {
+            cmd.push("apk")
+            cmd.push("add")
+        }
+        .Zypper => {
+            cmd.push("zypper")
+            cmd.push("--non-interactive")
+            cmd.push("install")
+        }
+        .Xbps => {
+            cmd.push("xbps-install")
+            cmd.push("-y")
+        }
+        .Brew => {
+            let brew = if i.brew_bin.is_empty() { "brew" } else { i.brew_bin.clone() }
+            cmd.push(brew)
+            cmd.push("install")
+            for p in packages {
+                for tok in p.split(" ") {
+                    let t = tok.trim()
+                    if !t.is_empty() { cmd.push(t) }
+                }
+            }
+            return cmd
+        }
+        .Unknown => { return [] }
+    }
+    for p in packages {
+        cmd.push(p.clone())
+    }
+    cmd
+}
+
+priv fn trim_quotes(s: str) -> str {
+    let t = s.trim()
+    if t.len() >= 2 {
+        let first = t.byte(0)
+        let last = t.byte(t.len() - 1)
+        if (first == 34 && last == 34) || (first == 39 && last == 39) {
+            return t[1..t.len() - 1].clone()
+        }
+    }
+    t
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    out.to_str() ?? s.clone()
+}
+
+pub fn parse_os_release_text(content: str, mut info: DistroInfo) {
+    for raw in content.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let eq = line.find("=") catch { NotFound => continue }
+        let key = line[0..eq].clone()
+        let val = trim_quotes(line[eq + 1..line.len()].clone())
+        match key {
+            "ID" => { info.distro_id = ascii_lower(val) }
+            "PRETTY_NAME" => { info.distro_name = val }
+            "NAME" => {
+                if info.distro_name.is_empty() { info.distro_name = val }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn path_exists(p: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(p) catch { std.sys.IoError { .. } => false }
+}
+
+priv fn read_os_release(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => { return .None }
+        std.Malformed { .. } => { return .None }
+    }
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+priv fn bin_in_path(name: str, path_dirs: Vec<str>) -> bool needs { std.sys.Fs } {
+    if name.starts_with("/") {
+        return path_exists(name)
+    }
+    for d in path_dirs {
+        if path_exists(std.path.join(d, name)) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_path_dirs(path_env: str) -> Vec<str> {
+    let out = []
+    for dir in path_env.split(":") {
+        let d = dir.trim()
+        if !d.is_empty() { out.push(d) }
+    }
+    out
+}
+
+priv fn detect_brew_bin(dirs: Vec<str>) -> str needs { std.sys.Fs } {
+    if bin_in_path("brew", dirs) {
+        return "brew"
+    }
+    if path_exists("/opt/homebrew/bin/brew") {
+        return "/opt/homebrew/bin/brew"
+    }
+    if path_exists("/usr/local/bin/brew") {
+        return "/usr/local/bin/brew"
+    }
+    ""
+}
+
+priv fn detect_pm(distro_id: str, dirs: Vec<str>) -> PackageManager needs { std.sys.Fs } {
+    match distro_id {
+        "macos" => {
+            if !detect_brew_bin(dirs).is_empty() {
+                return .Brew
+            }
+        }
+        "aerynos" | "serpent" => {
+            if bin_in_path("moss", dirs) { return .Moss }
+        }
+        "arch" | "endeavouros" | "manjaro" | "artix" | "cachyos" => {
+            if bin_in_path("pacman", dirs) { return .Pacman }
+        }
+        "fedora" | "rhel" | "centos" | "nobara" => {
+            if bin_in_path("dnf", dirs) { return .Dnf }
+        }
+        "debian" | "ubuntu" | "pop" | "linuxmint" | "kali" => {
+            if bin_in_path("apt-get", dirs) || bin_in_path("apt", dirs) { return .Apt }
+        }
+        "alpine" => {
+            if bin_in_path("apk", dirs) { return .Apk }
+        }
+        "opensuse" | "opensuse-tumbleweed" | "opensuse-leap" => {
+            if bin_in_path("zypper", dirs) { return .Zypper }
+        }
+        "void" => {
+            if bin_in_path("xbps-install", dirs) { return .Xbps }
+        }
+        _ => {}
+    }
+    if bin_in_path("moss", dirs) { return .Moss }
+    if bin_in_path("pacman", dirs) { return .Pacman }
+    if bin_in_path("dnf", dirs) { return .Dnf }
+    if bin_in_path("apt-get", dirs) { return .Apt }
+    if bin_in_path("apk", dirs) { return .Apk }
+    if bin_in_path("zypper", dirs) { return .Zypper }
+    if bin_in_path("xbps-install", dirs) { return .Xbps }
+    if !detect_brew_bin(dirs).is_empty() { return .Brew }
+    .Unknown
+}
+
+priv fn detect_escalator(distro_id: str, is_root: bool, dirs: Vec<str>) -> Escalator needs { std.sys.Fs } {
+    if is_root { return .Root }
+    if (distro_id == "aerynos" || distro_id == "serpent") && bin_in_path("run0", dirs) {
+        return .Run0
+    }
+    if bin_in_path("sudo", dirs) {
+        return .Sudo
+    }
+    if bin_in_path("run0", dirs) && path_exists("/run/systemd/system") {
+        return .Run0
+    }
+    if bin_in_path("doas", dirs) {
+        return .Doas
+    }
+    if bin_in_path("run0", dirs) {
+        return .Run0
+    }
+    .None
+}
+
+priv fn detect_os_and_arch() -> (str, str) {
+    let os_name = match std.os.target() {
+        .MacOs => "darwin"
+        .Linux => "linux"
+        .Windows => "windows"
+        .Wasm => "wasm"
+    }
+    let arch_name = match std.os.host_cpu() {
+        .Aarch64 => "arm64"
+        .X86_64 => "x86_64"
+    }
+    (os_name, arch_name)
+}
+
+pub fn detect_distro() -> DistroInfo needs { std.sys.Fs, std.sys.Env } {
+    let (os_name, arch_name) = detect_os_and_arch()
+    let home = std.sys.Env.var("HOME") ?? ""
+    let cfg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if cfg.is_empty() && !home.is_empty() {
+        cfg = std.path.join(home, ".config")
+    }
+    let is_root = match std.os.current_euid() {
+        .Some(uid) => uid == 0
+        .None => (std.sys.Env.var("USER") ?? "") == "root"
+    }
+    let dirs = split_path_dirs(std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin")
+    let brew_bin = detect_brew_bin(dirs)
+
+    let info = DistroInfo {
+        os: os_name
+        arch: arch_name
+        distro_id: ""
+        distro_name: ""
+        pm: .Unknown
+        escalator: .None
+        is_root: is_root
+        brew_bin: if brew_bin.is_empty() { "brew" } else { brew_bin }
+        home_dir: home
+        config_dir: cfg
+    }
+
+    if info.os == "darwin" {
+        info.distro_id = "macos"
+        info.distro_name = "macOS"
+        info.pm = detect_pm("macos", dirs)
+        info.escalator = .None
+        return info
+    }
+
+    let os_rel = read_os_release("/etc/os-release") ?? read_os_release("/usr/lib/os-release") ?? ""
+    parse_os_release_text(os_rel, mut info)
+    if info.distro_id.is_empty() { info.distro_id = "linux" }
+    if info.distro_name.is_empty() { info.distro_name = "Linux" }
+    info.pm = detect_pm(info.distro_id, dirs)
+    info.escalator = detect_escalator(info.distro_id, info.is_root, dirs)
+    info
+}

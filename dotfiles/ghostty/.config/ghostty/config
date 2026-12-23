@@ -1,0 +1,16 @@
+# Ghostty Config — Catppuccin Mocha
+theme = Catppuccin Mocha
+
+cursor-color = #cba6f7
+selection-background = #cba6f7
+selection-foreground = #1e1e2e
+
+window-decoration = true
+window-theme = dark
+window-padding-x = 12
+window-padding-y = 10
+mouse-hide-while-typing = true
+copy-on-select = clipboard
+scrollback-limit = 10000000
+font-family = "JetBrainsMono Nerd Font"
+font-size = 11

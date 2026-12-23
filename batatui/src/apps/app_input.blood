@@ -1,0 +1,169 @@
+namespace batatui
+
+pub struct Editor {
+    pub value: str = ""
+    pub caret: u64 = 0
+    pub editing: bool = false
+    pub messages: Vec<str> = []
+    pub first: str = ""
+    pub last: str = ""
+    pub age: u64 = 0
+    pub focus: u64 = 0
+}
+priv fn before(s: str, pos: u64) -> u64 {
+    let i: u64 = 0
+    while i < pos {
+        let next = std.text.next_grapheme(s,i)
+        if next >= pos { return i }
+        i = next
+    }
+    0
+}
+priv fn printable(s: str) -> bool {
+    !s.is_empty() && s.byte(0) >= 32 && s.byte(0) != 127
+}
+priv fn edit_value(s: str, key: str) -> str {
+    if key == "\x7f" || key == "\x08" { return s[0..before(s,s.len())].clone() }
+    if printable(key) { return "$s$key" }
+    s.clone()
+}
+pub fn Editor.form(mut e: Editor, key: str) -> str {
+    match key {
+        "\x1b" => { return "Canceled\n" }
+        "\r" | "\n" => {
+            let first = std.json.encode(e.first)
+            let last = std.json.encode(e.last)
+            return "{\n  \"first_name\": {\n    \"value\": $first\n  },\n  \"last_name\": {\n    \"value\": $last\n  },\n  \"age\": {\n    \"value\": ${e.age}\n  }\n}\n"
+        }
+        "\t" => e.focus = (e.focus+1)%3
+        "\x1b[Z" => e.focus = (e.focus+2)%3
+        _ if e.focus == 0 => e.first = edit_value(e.first,key)
+        _ if e.focus == 1 => e.last = edit_value(e.last,key)
+        "\x7f" | "\x08" => e.age /= 10
+        "k" | "\x1b[A" => e.age = min(130,e.age+1)
+        "j" | "\x1b[B" => e.age = sub(e.age,1)
+        _ => {
+            if key.len() == 1 && key.byte(0) >= 48 && key.byte(0) <= 57 {
+                let v = e.age*10+key.byte(0).to_u64()-48
+                if v <= 130 { e.age = v }
+            }
+        }
+    }
+    ""
+}
+pub fn Editor.message(mut e: Editor, key: str) -> Action {
+    if !e.editing {
+        if key == "q" || key == "\x1b" { return .Quit }
+        if key == "e" { e.editing = true }
+        return .Redraw
+    }
+    let i = e.caret
+    match key {
+        "\x1b" => e.editing = false
+        "\r" | "\n" => { e.messages.push(e.value.clone()); e.value = ""; e.caret = 0 }
+        "\x1b[D" => e.caret = before(e.value,i)
+        "\x1b[C" if i < e.value.len() => e.caret = std.text.next_grapheme(e.value,i)
+        "\x7f" | "\x08" => {
+            e.caret = before(e.value,i)
+            e.value = "${e.value[0..e.caret].clone()}${e.value[i..e.value.len()].clone()}"
+        }
+        _ if printable(key) => {
+            e.value = "${e.value[0..i].clone()}$key${e.value[i..e.value.len()].clone()}"
+            e.caret += key.len()
+        }
+        _ => {}
+    }
+    .Redraw
+}
+pub fn Editor.draw_form(e: Editor, mut f: Frame) {
+    let labels = ["First Name: ","Last Name: ","Age: "]
+    let values = [e.first.clone(),e.last.clone(),"${e.age}"]
+    for i in 0..3 {
+        let a = f.buffer.area.row(i)
+        rich([span(labels[i],Style { fg: coral(),add: BOLD }),plain(values[i])]).render(a,mut f.buffer)
+        if e.focus == i { f.cursor = .Some((a.x+labels[i].len()+width(values[i]),a.y)) }
+    }
+}
+pub fn Editor.draw_messages(e: Editor, mut f: Frame) {
+    let rows = split(f.buffer.area,.Vertical,[.Length(1),.Length(3),.Min(1)],0)
+    let bold = Style { fg: coral(),add: BOLD }
+    let hint = if e.editing {
+        rich([plain("Press "),span("Esc",bold),plain(" to stop editing, "),span("Enter",bold),plain(" to record the message")])
+    } else {
+        rich([plain("Press "),span("q",bold),plain(" to exit, "),span("e",bold),span(" to start editing.",bold)])
+    }
+    if !e.editing { hint.style = mods(RAPID_BLINK) }
+    hint.render(Rect { w: min(rows[0].w,hint.width()), ..rows[0] },mut f.buffer)
+    let field = panel(mut f.buffer,rows[1],"Input")
+    let col = width(e.value[0..e.caret].clone())
+    let scroll = sub(col+1,field.w)
+    let style = if e.editing { fg(peach()) } else { Style {} }
+    Paragraph { content: text(e.value),style,scroll_x: scroll }.render(field,mut f.buffer)
+    if e.editing { f.cursor = .Some((field.x+sub(col,scroll),field.y)) }
+    let body_area = panel(mut f.buffer,rows[2],"Messages")
+    let items: Vec<Text> = []
+    for i in 0..e.messages.len() { items.push(text("$i: ${e.messages[i]}")) }
+    f.render_widget(List { items },body_area)
+}
+
+priv fn todos() -> Vec<(str,str)> {
+    [
+        ("Rewrite everything with Blood!","I can't hold my inner voice. He tells me to rewrite the complete universe with Blood"),
+        ("Rewrite all of your tui apps with Batatui","Yes, you heard that right. Go and replace your tui with Batatui."),
+        ("Pet your cat","Minnak loves to be pet by you! Don't forget to pet and give some treats!"),
+        ("Walk with your dog","Max is bored, go walk with him!"),
+        ("Pay the bills","Pay the train subscription!!!"),
+        ("Refactor list example","If you see this info that means I completed this task!")
+    ]
+}
+pub fn Program.todo_key(mut p: Program,key: str) {
+    match key {
+        "j" | "\x1b[B" => p.n = min(6,p.n+1)
+        "k" | "\x1b[A" => p.n = if p.n == 0 { 6 } else { max(1,p.n-1) }
+        "h" | "\x1b[D" => p.n = 0
+        "g" | "\x1b[H" => p.n = 1
+        "G" | "\x1b[F" => p.n = 6
+        "l" | "\x1b[C" | "\r" | "\n" if p.n > 0 && p.n <= 6 => p.done ^= 1u64 << (p.n-1)
+        _ => {}
+    }
+}
+pub fn Program.todo(mut p: Program,mut b: Buffer) {
+    let rows = split(b.area,.Vertical,[.Length(2),.Fill(1),.Length(1)],0)
+    let inner = split(rows[1],.Vertical,[.Fill(1),.Fill(1)],0)
+    centered(mut b,rows[0],"Batatui Todo List Example",mods(BOLD))
+    centered(mut b,rows[2],"Use ↓↑ to move, ← to unselect, → to change status, g/G to go top/bottom.",Style {})
+    let normal = ink()
+    let light = cream()
+    let block = Block { title: "TODO List", title_alignment: .Center, borders: TOP, kind: .Empty,
+        style: Style { bg: normal }, border_style: Style { fg: cream(), bg: garnet() } }
+    block.render(inner[0],mut b)
+    let l = List { items: [], symbol: plain(">"), spacing: .Always, highlight: Style { bg: rgb(0x58162b),add: BOLD } }
+    let data = todos()
+    let info = "Nothing selected..."
+    for i in 0..data.len() {
+        let (title,details) = data[i].clone()
+        let done = p.done & (1u64 << i) != 0
+        let col = if done { peach() } else { light }
+        let check = if done { "✓" } else { "☐" }
+        let item = text(" $check $title")
+        item.lines[0].style = fg(col)
+        item.style = Style { bg: if i%2 == 0 { normal } else { wine() } }
+        l.items.push(move item)
+        if p.n == i+1 { info = if done { "✓ DONE: $details" } else { "☐ TODO: $details" } }
+    }
+    p.selection.select(if p.n > 0 { .Some(p.n-1) } else { .None })
+    l.render(block.inner(inner[0]),mut b,mut p.selection)
+    block.title = "TODO Info"
+    block.padding = Padding { left: 1,right: 1 }
+    b.paint(inner[1],fg(light))
+    block.render(inner[1],mut b)
+    Paragraph { content: text(info), wrap: true }.render(block.inner(inner[1]),mut b)
+}
+
+test "input modes accept q in a field, edit graphemes and bound age" {
+    let e = Editor {}
+    for key in ["e","a","q","🍴","\x1b[D","\x7f","\r"] { let _ = e.message(key) }
+    assert e.messages[0] == "a🍴"
+    for key in ["q","\t","b","\t","1","3","0","k","4"] { let _ = e.form(key) }
+    assert e.first == "q" && e.age == 130
+}

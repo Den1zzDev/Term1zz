@@ -1,0 +1,273 @@
+namespace batatui
+
+priv fn constraint_kind(c: Constraint) -> u64 {
+    match c { .Min(_) => 0,.Max(_) => 1,.Length(_) => 2,.Percentage(_) => 3,.Ratio(_,_) => 4,.Fill(_) => 5 }
+}
+priv fn kind_name(k: u64) -> str {
+    let labels = ["Min","Max","Length","Percentage","Ratio","Fill"]
+    labels[k].clone()
+}
+priv fn make_constraint(k: u64,v: u64) -> Constraint {
+    match k { 0 => .Min(v),1 => .Max(v),2 => .Length(v),3 => .Percentage(v),4 => .Ratio(1,v),_ => .Fill(v) }
+}
+priv fn quantity(c: Constraint) -> u64 {
+    match c { .Length(v) | .Percentage(v) | .Ratio(_,v) | .Fill(v) | .Min(v) | .Max(v) => v }
+}
+priv fn description(c: Constraint) -> str {
+    if c is .Ratio(n,d) { return "Ratio($n, $d)" }
+    "${kind_name(constraint_kind(c))}(${quantity(c)})"
+}
+priv fn flex_kind(k: u64) -> Flex {
+    let modes: Vec<Flex> = [.Legacy,.Start,.Center,.End,.SpaceAround,.SpaceEvenly,.SpaceBetween]
+    modes[k%7]
+}
+priv fn flex_name(k: u64) -> str {
+    let names = ["Legacy","Start","Center","End","SpaceAround","SpaceEvenly","SpaceBetween"]
+    names[k%7].clone()
+}
+priv fn constraint_color(k: u64,editor: bool,lighter: bool) -> Color {
+    let shades: Vec<u64> = [0x76112a,0xb51838,0x69313f,0x531d32,0x391728,0x240e18]
+    let bright: Vec<u64> = [0xe52c4e,0xc41c3f,0xa54a60,0x84334e,0x64253c,0x461729]
+    if lighter { return rgb(bright[k]) }
+    if editor && k < 2 { return rgb(shades[1-k]) }
+    rgb(shades[k])
+}
+priv fn pixel_axis(w: u64,gap: i64,legacy: bool) -> str {
+    let label = if gap == 0 { "$w px" } else if gap > 0 { "$w px (gap: $gap px)" } else { "$w px (overlap: ${-gap} px)" }
+    let size = if legacy { sub(w,label.len()/2) } else { sub(w,2) }
+    let d = sub(size,label.len())
+    "<${repeat("-",d/2)}$label${repeat("-",d-d/2)}>"
+}
+priv fn constraint_block(mut b: Buffer,r: Rect,c: Constraint,editor: bool,selected: bool,legend: bool) {
+    if r.empty() { return }
+    let k = constraint_kind(c)
+    let main = constraint_color(k,editor,false)
+    let accent = constraint_color(k,editor,selected)
+    let color = if legend || r.h <= 2 { accent } else { main }
+    let st = Style { fg: if editor { cream() } else { .White },bg: color }
+    if editor && r.h == 1 { b.paint(r,st); return }
+    let border = Block { kind: .QuadrantOutside,style: st,border_style: Style { fg: color,bg: .Reset,add: REVERSED } }
+    border.render(r,mut b)
+    let inner = border.inner(r)
+    let label = "${r.w} px"
+    if editor && label.len() >= inner.w { label = "${r.w}"; if label.len() >= inner.w { label = "" } }
+    centered(mut b,inner,"${description(c)}\n$label",Style {})
+    if editor && !legend && r.h >= 3 { b.paint(r.row(r.h-1),fg(accent)) }
+}
+priv fn spacer(mut b: Buffer,r: Rect,editor: bool) {
+    if r.empty() || (editor && r.h == 1) { return }
+    let col = if editor { rgb(0x774352) } else { Color.DarkGray }
+    if r.w > 1 {
+        let edges = BorderSet { top_left: "┌",top_right: "┐",bottom_left: "└",bottom_right: "┘",left: " ",right: " ",top: " ",bottom: " " }
+        Block { custom: .Some(move edges),border_style: fg(col) }.render(r,mut b)
+    } else { Paragraph { content: text("\n│\n│\n"),style: fg(col) }.render(r,mut b) }
+    if editor {
+        if r.h >= 3 && r.w >= 6 { b.label(r.row(1),"Spacer",.Center,fg(rgb(0xb87582))) }
+        if r.h >= 4 {
+            let label = "${r.w} px"
+            if label.len() >= r.w { label = if r.w > 1 { "${r.w}" } else { "" } }
+            let l = line(label)
+            l.style = fg(rgb(0xb87582))
+            l.alignment = .Some(.Center)
+            l.render(r.row(2),mut b)
+        }
+    } else {
+        b.paint(r,fg(col))
+        let label = if r.w > 4 { "${r.w} px" } else if r.w > 2 { "${r.w}" } else { "" }
+        centered(mut b,r.row(2),label,fg(col))
+    }
+}
+priv struct LayoutCase { title: str = "", cs: Vec<Constraint> }
+priv fn cases(tab: u64) -> Vec<LayoutCase> {
+    let result: Vec<LayoutCase> = []
+    if tab < 2 {
+        for i in 0..5 { result.push(LayoutCase { cs: [.Percentage(if tab == 0 { 100 } else { 0 }),make_constraint(tab,i*20)] }) }
+    } else if tab == 2 {
+        for k in [2u64,0,1] { result.push(LayoutCase { cs: [.Length(20),make_constraint(k,20)] }) }
+    } else if tab == 3 {
+        for v in [75u64,25] { result.push(LayoutCase { cs: [.Percentage(v),.Fill(0)] }) }
+        result.push(LayoutCase { cs: [.Percentage(50),.Min(20)] })
+        result.push(LayoutCase { cs: [.Percentage(0),.Max(0)] })
+        result.push(LayoutCase { cs: [.Percentage(0),.Fill(0)] })
+    } else if tab == 4 {
+        result.push(LayoutCase { cs: [.Ratio(1,2),.Ratio(1,2)] })
+        result.push(LayoutCase { cs: [.Ratio(1,4),.Ratio(1,4),.Ratio(1,4),.Ratio(1,4)] })
+        result.push(LayoutCase { cs: [.Ratio(1,2),.Ratio(1,3),.Ratio(1,4)] })
+        result.push(LayoutCase { cs: [.Ratio(1,2),.Percentage(25),.Length(10)] })
+    } else {
+        result.push(LayoutCase { cs: [.Fill(1),.Fill(2),.Fill(3)] })
+        result.push(LayoutCase { cs: [.Fill(1),.Percentage(50),.Fill(1)] })
+    }
+    result
+}
+priv fn case_height(item: LayoutCase) -> u64 {
+    if item.title.is_empty() { return 4 }
+    4+item.title.split("\n").len()
+}
+priv fn demo_height(tab: u64,flex: bool) -> (u64,u64) {
+    if !flex {
+        let counts: Vec<u64> = [5,5,4,5,4,2]
+        return (counts[tab]*4,counts[tab]*4-4)
+    }
+    let h: u64 = 0
+    let last: u64 = 0
+    for item in flex_cases() { last = case_height(item); h += last }
+    (h,h-last)
+}
+pub fn Program.layout_key(mut p: Program,key: str) {
+    let flex = p.name == "flex"
+    let (_,limit) = demo_height(p.n,flex)
+    let prev = p.n
+    match key {
+        "l" | "\x1b[C" => p.n = min(if flex { 6 } else { 5 },p.n+1)
+        "h" | "\x1b[D" => p.n = sub(p.n,1)
+        "j" | "\x1b[B" => p.m = min(limit,p.m+1)
+        "k" | "\x1b[A" => p.m = sub(p.m,1)
+        "g" | "\x1b[H" => p.m = 0
+        "G" | "\x1b[F" => p.m = limit
+        "+" if flex => p.gap = std.num.min(65535i64,p.gap+1)
+        "-" if flex => p.gap = std.num.max(0i64,p.gap-1)
+        _ => {}
+    }
+    if !flex && prev != p.n { p.m = 0 }
+}
+pub fn Program.layout_view(mut p: Program,mut b: Buffer) {
+    let flex = p.name == "flex"
+    let a = b.area
+    p.n = min(p.n,if flex { 6 } else { 5 })
+    let head = if flex { "Flex Layouts " } else { "Constraints " }
+    let hint = if flex { "  Use ◄ ► to change tab, ▲ ▼  to scroll, - + to change spacing " } else { "  Use h l or ◄ ► to change tab and j k or ▲ ▼  to scroll" }
+    rich([span(head,mods(BOLD)),plain(hint)]).render(a.row(0),mut b)
+    let colors: Vec<u64> = [0xff7348,0xff9175,0xffbc8d,0xffe6d3,0xff4a66,0xff728e,0xffacc2]
+    let tabs = Tabs { titles: [],divider: plain(" "),left: "",right: "",selected: .Some(p.n) }
+    let count: u64 = if flex { 7 } else { 6 }
+    for i in 0..count {
+        let title = if flex { " ${flex_name(i)} " } else { "  ${kind_name(i)}  " }
+        let style = if flex { Style { fg: rgb(colors[i]),bg: ink() } } else { Style { fg: cream(),bg: constraint_color(i,false,false) } }
+        tabs.titles.push(rich([span(title,style)]))
+    }
+    tabs.render(a.row(1),mut b)
+    let top: u64 = if flex { 4 } else { 6 }
+    let view = rect(0,top,a.w,sub(a.h,top))
+    let (h,limit) = demo_height(p.n,flex)
+    p.m = min(p.m,limit)
+    let scroll = p.m > 0 || h > view.h
+    let w = if scroll { sub(a.w,1) } else { a.w }
+    let axis = pixel_axis(if flex { w } else { a.w },p.gap,!flex)
+    centered(mut b,a.row(if flex { 3 } else { 4 }),axis,Style {})
+    let length = min(axis.len(),a.w)
+    b.paint(rect(sub(a.w/2,length/2),if flex { 3 } else { 4 },length,1),fg(.DarkGray))
+    if view.empty() { return }
+    let content = Buffer.new(rect(0,0,w,h))
+    let examples = if flex { flex_cases() } else { cases(p.n) }
+    let y: u64 = 0
+    for item in examples {
+        if !item.title.is_empty() {
+            for s in item.title.split("\n") {
+                let _ = content.write(content.area.row(y),"// $s",Style { fg: muted(),add: ITALIC })
+                y += 1
+            }
+        }
+        let l = Layout { direction: .Horizontal,constraints: item.cs.clone(),flex: if flex { flex_kind(p.n) } else { .Start },spacing: p.gap }
+        let (blocks,gaps) = l.split_with_spacers(rect(0,y,w,4))
+        for i in 0..blocks.len() { constraint_block(mut content,blocks[i],item.cs[i],false,false,false) }
+        if flex { for gap in gaps { spacer(mut content,gap,false) } }
+        y += 4
+    }
+    for j in 0..min(view.h,sub(h,p.m)) {
+        for x in 0..w { b.cells[(top+j)*a.w+x] = content.cells[(p.m+j)*w+x].clone() }
+    }
+    if scroll { Scrollbar {}.render(view,mut b,ScrollbarState { length: limit,position: p.m }) }
+}
+priv fn flex_cases() -> Vec<LayoutCase> {
+    [
+        LayoutCase { title: "Min(u16) takes any excess space always",cs: [.Length(10),.Min(10),.Max(10),.Percentage(10),.Ratio(1,10)] },
+        LayoutCase { title: "Fill(u16) takes any excess space always",cs: [.Length(20),.Percentage(20),.Ratio(1,5),.Fill(1)] },
+        LayoutCase { title: "Here's all constraints in one line",cs: [.Length(10),.Min(10),.Max(10),.Percentage(10),.Ratio(1,10),.Fill(1)] },
+        LayoutCase { title: "",cs: [.Max(50),.Min(50)] },
+        LayoutCase { title: "",cs: [.Max(20),.Length(10)] },
+        LayoutCase { title: "",cs: [.Max(20),.Length(10)] },
+        LayoutCase { title: "Min grows always but also allows Fill to grow",cs: [.Percentage(50),.Fill(1),.Fill(2),.Min(50)] },
+        LayoutCase { title: "In `Legacy`, the last constraint of lowest priority takes excess space",cs: [.Length(20),.Length(20),.Percentage(20)] },
+        LayoutCase { title: "",cs: [.Length(20),.Percentage(20),.Length(20)] },
+        LayoutCase { title: "A lowest priority constraint will be broken before a high priority constraint",cs: [.Ratio(1,4),.Percentage(20)] },
+        LayoutCase { title: "`Length` is higher priority than `Percentage`",cs: [.Percentage(20),.Length(10)] },
+        LayoutCase { title: "`Min/Max` is higher priority than `Length`",cs: [.Length(10),.Max(20)] },
+        LayoutCase { title: "",cs: [.Length(100),.Min(20)] },
+        LayoutCase { title: "`Length` is higher priority than `Min/Max`",cs: [.Max(20),.Length(10)] },
+        LayoutCase { title: "",cs: [.Min(20),.Length(90)] },
+        LayoutCase { title: "Fill is the lowest priority and will fill any excess space",cs: [.Fill(1),.Ratio(1,4)] },
+        LayoutCase { title: "Fill can be used to scale proportionally with other Fill blocks",cs: [.Fill(1),.Percentage(20),.Fill(2)] },
+        LayoutCase { title: "",cs: [.Ratio(1,3),.Percentage(20),.Ratio(2,3)] },
+        LayoutCase { title: "Legacy will stretch the last lowest priority constraint\nStretch will only stretch equal weighted constraints",cs: [.Length(20),.Length(15)] },
+        LayoutCase { title: "",cs: [.Percentage(20),.Length(15)] },
+        LayoutCase { title: "`Fill(u16)` fills up excess space, but is lower priority to spacers.\ni.e. Fill will only have widths in Flex::Stretch and Flex::Legacy",cs: [.Fill(1),.Fill(1)] },
+        LayoutCase { title: "",cs: [.Length(20),.Length(20)] },
+        LayoutCase { title: "When not using `Flex::Stretch` or `Flex::Legacy`,\n`Min(u16)` and `Max(u16)` collapse to their lowest values",cs: [.Min(20),.Max(20)] },
+        LayoutCase { title: "",cs: [.Max(20)] },
+        LayoutCase { title: "",cs: [.Min(20),.Max(20),.Length(20),.Length(20)] },
+        LayoutCase { title: "",cs: [.Fill(0),.Fill(0)] },
+        LayoutCase { title: "`Fill(1)` can be to scale with respect to other `Fill(2)`",cs: [.Fill(1),.Fill(2)] },
+        LayoutCase { title: "",cs: [.Fill(1),.Min(10),.Max(10),.Fill(2)] },
+        LayoutCase { title: "`Fill(0)` collapses if there are other non-zero `Fill(_)`\nconstraints. e.g. `[Fill(0), Fill(0), Fill(1)]`:",cs: [.Fill(0),.Fill(0),.Fill(1)] },
+    ]
+}
+
+pub fn Program.explorer_key(mut p: Program,key: str) {
+    let count = p.constraints.len()
+    let idx = min(p.n,sub(count,1))
+    match key {
+        "+" => p.gap = std.num.min(32767i64,p.gap+1)
+        "-" => p.gap = std.num.max(-32768i64,p.gap-1)
+        "a" => {
+            p.n = min(idx+1,count)
+            p.constraints.insert(p.n,.Length(20)) ?? ()
+        }
+        _ if count == 0 => {}
+        "x" => { let _ = p.constraints.remove(idx) ?? Constraint.Length(0); p.n = sub(idx,1) }
+        "h" | "\x1b[D" => p.n = (idx+count-1)%count
+        "l" | "\x1b[C" => p.n = (idx+1)%count
+        "j" | "\x1b[B" | "k" | "\x1b[A" => {
+            let c = p.constraints[idx]
+            let v = quantity(c)
+            let next = if key == "k" || key == "\x1b[A" { min(65535,v+1) } else { sub(v,1) }
+            p.constraints[idx] = make_constraint(constraint_kind(c),next)
+        }
+        _ if key.len() == 1 && key.byte(0) >= 49 && key.byte(0) <= 54 => {
+            let k = key.byte(0).to_u64()-49
+            p.constraints[idx] = make_constraint(k,if k == 4 { 5 } else { 20 })
+        }
+        _ => {}
+    }
+}
+pub fn Program.explorer(p: Program,mut b: Buffer) {
+    let a = split(b.area,.Vertical,[.Length(2),.Length(2),.Length(1),.Length(1),.Fill(1)],0)
+    b.label(a[0].row(0),"Constraint Explorer",.Center,Style { fg: cream(),add: BOLD })
+    Paragraph { content: text("◄ ►: select, ▲ ▼: edit, 1-6: swap, a: add, x: delete, q: quit, +/-: spacing"),
+        alignment: .Center,wrap: true,style: fg(muted()) }.render(a[1],mut b)
+    let legend = Line {}
+    for i in 0..6 {
+        if i > 0 { legend.spans.push(plain(" ")) }
+        legend.spans.push(span("  ${i+1}: ${kind_name(i)}  ",Style { fg: cream(),bg: constraint_color(i,true,false) }))
+    }
+    Paragraph { content: Text { lines: [legend] },alignment: .Center,wrap: true }.render(a[2],mut b)
+    let r = split(a[4],.Vertical,[.Length(3),.Fill(1)],1)
+    let icons = equal_areas(r[0],.Horizontal,.Fill(1),p.constraints.len())
+    for i in 0..icons.len() { constraint_block(mut b,icons[i],p.constraints[i],true,p.n == i,true) }
+    let modes = [1u64,2,3,6,4,5]
+    let rows = equal_areas(r[1],.Vertical,.Length(7),6)
+    for i in 0..6 {
+        let areas = split(rows[i],.Vertical,[.Length(if rows[i].h > 4 { 1 } else { 0 }),.Max(1),.Length(4)],0)
+        let _ = b.write(areas[0],"Flex::${flex_name(modes[i])}",mods(BOLD))
+        centered(mut b,areas[1],pixel_axis(rows[i].w,p.gap,false),fg(rgb(0xb87582)))
+        let l = Layout { direction: .Horizontal,flex: flex_kind(modes[i]),spacing: p.gap,constraints: p.constraints.clone() }
+        let (blocks,gaps) = l.split_with_spacers(areas[2])
+        for j in 0..blocks.len() { constraint_block(mut b,blocks[j],p.constraints[j],true,p.n == j,false) }
+        for g in gaps { spacer(mut b,g,true) }
+    }
+}
+test "constraint explorer supports empty layouts, edits and signed gaps" {
+    let p = Program.new("constraint-explorer",0,0)
+    for key in ["x","x","x","x","a","5","j","-"] { p.explorer_key(key) }
+    assert p.constraints.len() == 1 && p.constraints[0] == .Ratio(1,4) && p.gap == -1
+}

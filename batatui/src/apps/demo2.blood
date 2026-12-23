@@ -1,0 +1,236 @@
+namespace batatui
+
+priv fn demo_style() -> Style { Style { fg: rgb(0xf0ced0),bg: wine() } }
+priv fn demo_heading() -> Style { Style { fg: peach(),add: BOLD } }
+
+priv fn tab_rows(tab: u64) -> u64 { [0u64,11,5,29,0][tab] }
+pub fn Program.demo2_key(mut p: Program,key: str) {
+    let n = p.n%5
+    let size = tab_rows(n)
+    let i = p.indices[n]
+    match key {
+        "l" | "\x1b[C" | "\t" => p.n = min(n+1,4)
+        "h" | "\x1b[D" => p.n = sub(n,1)
+        "j" | "\x1b[B" => p.indices[n] = if size == 0 { i+1 } else { (i+1)%size }
+        "k" | "\x1b[A" => p.indices[n] = if size == 0 { sub(i,1) } else { (i+size-1)%size }
+        "d" | "\x1b[3~" => p.destroy = true
+        _ => {}
+    }
+}
+// Sweep from vermilion through crimson into dark wine. Half blocks give the
+// gradient the same vertical resolution as the bat's pixels.
+priv fn ember(x: u64,y: u64,w: u64,h: u64) -> Color {
+    let v = (h-y)*100/h
+    let u = (w-x)*100/w
+    let glow = (v*3+u)/4
+    .Rgb((65+glow*19/10).to_u8(),(6+glow*glow/130).to_u8(),(25+glow*glow/180).to_u8())
+}
+priv fn dusk(mut b: Buffer,r: Rect) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let up = ember(x,2*y,r.w,2*r.h)
+            let down = ember(x,2*y+1,r.w,2*r.h)
+            b.set(r.x+x,r.y+y,"▀",Style { fg: up,bg: down })
+        }
+    }
+}
+pub fn Program.demo2(p: Program,mut b: Buffer,today: std.time.Date) {
+    let a = b.area
+    let rows = split(a,.Vertical,[.Length(1),.Min(0),.Length(1)],0)
+    b.paint(a,blood_style())
+    let head = split(rows[0],.Horizontal,[.Min(0),.Length(43)],0)
+    rich([span(" Batatui ",Style { fg: coral(),add: BOLD }),span(" /  Blood",fg(muted()))]).render(head[0],mut b)
+    Tabs { titles: [line(" About "),line(" Recipe "),line(" Email "),line(" Traceroute "),line(" Weather ")],
+        style: fg(muted()),highlight: active_style(),left: "",right: "",divider: plain(""),selected: .Some(p.n%5) }.render(head[1],mut b)
+    let r = rows[1]
+    dusk(mut b,r)
+    let center = r.inner(2,1)
+    if p.n%5 != 0 { b.clear(center); b.paint(center,demo_style()) }
+    let i = p.indices[p.n%5]
+    match p.n%5 {
+        0 => about_page(mut b,r,i)
+        1 => recipe_page(mut b,center,i)
+        2 => email_page(mut b,center,i)
+        3 => route_page(mut b,center,i)
+        _ => {
+            b.label(center.row(0),"Bran Castle, Transylvania",.Center,demo_heading())
+            forecast_page(mut b,center.inner(2,1),i,std.time.date(2026,10,31) ?? today)
+        }
+    }
+    let footer = Line { alignment: .Some(.Center),style: blood_style() }
+    for pair in [("H/←","Left"),("L/→","Right"),("K/↑","Up"),("J/↓","Down"),("D/Del","Destroy"),("Q/Esc","Quit")] {
+        let (key,word) = pair.clone()
+        footer.spans.push(span(" $key ",Style { fg: peach(),bg: wine(),add: BOLD }))
+        footer.spans.push(span(" $word ",fg(muted())))
+    }
+    footer.render(rows[2],mut b)
+    if p.destroy { drip(mut b,sub(p.ticks,120)) }
+}
+priv fn about_page(mut b: Buffer,r: Rect,i: u64) {
+    let cols = split(r,.Horizontal,[.Length(36),.Min(0)],0)
+    let box = cols[1].inner(2,0).centered(41,10)
+    b.clear(box)
+    b.paint(box,blood_style())
+    let block = Block { kind: .Rounded,border_style: fg(peach()) }
+    block.render(box,mut b)
+    let a = block.inner(box)
+    let mark = a.centered(29,6)
+    b.paint(mark,fg(coral()))
+    BatatuiLogo { small: true }.render(mark,mut b)
+    centered(mut b,rect(a.x,mark.y+4,a.w,sub(mark.h,4)),"A Blood library for cooking up\nterminal user interfaces",fg(cream()))
+    BatatuiMascot { blink: i%2 == 1 }.render(cols[0].centered(32,16),mut b)
+}
+priv fn slim_scroll(mut b: Buffer,r: Rect,count: u64,i: u64,viewport: u64,left: bool) {
+    Scrollbar { orientation: if left { .VerticalLeft } else { .VerticalRight },begin: plain(""),end: plain(""),
+        track: plain(""),thumb: plain(if left { "▌" } else { "▐" }) }.render(r,mut b,ScrollbarState { length: count,position: i,viewport })
+}
+priv fn recipe_page(mut b: Buffer,r: Rect,i: u64) {
+    b.label(r.row(0),"The Count's Blood Pudding",.Center,demo_heading())
+    slim_scroll(mut b,rect(r.x,r.y+2,r.w,sub(r.h,3)),11,i,6,false)
+    let cols = split(r.inner(2,1),.Horizontal,[.Length(44),.Min(0)],0)
+    let instructions = Text {}
+    for pair in recipe_steps() {
+        let (step,s) = pair.clone()
+        instructions.lines.push(rich([span(step,demo_heading()),span(s,fg(cream()))]))
+    }
+    Paragraph { content: instructions,wrap: true,trim: true }.render(Rect { w: sub(cols[0].w,1),..cols[0] },mut b)
+    let header = row(["Qty","Ingredient"])
+    header.style = mods(BOLD|UNDERLINED)
+    let rows: Vec<Row> = []
+    for item in ingredients() {
+        let (qty,name) = item.clone()
+        let rr = row([qty,name.clone()])
+        rr.height = name.split("\n").len()
+        rows.push(move rr)
+    }
+    let state = Selection { selected: .Some(i) }
+    Table { rows,header: .Some(move header),widths: [.Length(7),.Length(30)],row_highlight: fg(coral()) }.render(cols[1],mut b,mut state)
+}
+priv fn email_page(mut b: Buffer,r: Rect,i: u64) {
+    let parts = split(r,.Vertical,[.Length(5),.Min(0)],0)
+    let top = split(parts[0],.Vertical,[.Length(1),.Min(0)],0)
+    Tabs { titles: [line(" Inbox "),line(" Sent "),line(" Drafts ")],divider: plain(""),
+        style: Style { fg: muted(),bg: wine() },highlight: Style { fg: cream(),bg: wine(),add: BOLD } }.render(top[0],mut b)
+    let data = mailbox()
+    let list = List { items: [],style: demo_style(),highlight: fg(coral()),symbol: plain(">>") }
+    let w: u64 = 0
+    for msg in data { let (from,_,_) = msg.clone(); w = max(w,width(from)) }
+    for msg in data {
+        let (from,subject,_) = msg.clone()
+        list.items.push(text("$from${repeat(" ",w-width(from))} $subject"))
+    }
+    let state = Selection { selected: .Some(i) }
+    list.render(top[1],mut b,mut state)
+    slim_scroll(mut b,top[1],5,i,0,false)
+    let block = Block { borders: TOP,kind: .Thick,style: demo_style(),padding: Padding { left: 2,right: 2 } }
+    block.render(parts[1],mut b)
+    let a = block.inner(parts[1])
+    let (from,subject,body) = data[i%5].clone()
+    rich([span("From: ",mods(BOLD)),plain(from)]).render(a.row(0),mut b)
+    rich([span("Subject: ",mods(BOLD)),plain(subject)]).render(a.row(1),mut b)
+    let _ = b.write(a.row(2),repeat("-",a.w),mods(DIM))
+    Paragraph { content: text(body) }.render(rect(a.x,a.y+3,a.w,sub(a.h,3)),mut b)
+}
+priv fn route_page(mut b: Buffer,r: Rect,i: u64) {
+    let cols = split(r,.Horizontal,[.Ratio(1,2),.Ratio(1,2)],0)
+    let rows = split(cols[0],.Vertical,[.Min(0),.Length(3)],0)
+    let hops = route_hops()
+    let a = rows[0]
+    b.label(a.row(0),"Traceroute castle.dracula",.Center,demo_heading())
+    let header = row(["Host","Address"])
+    header.style = mods(BOLD|UNDERLINED)
+    let state = Selection { selected: .Some(i) }
+    let table = Table { rows: [],header: .Some(move header),widths: [.Max(100),.Length(15)],row_highlight: fg(coral()) }
+    for hop in hops { let (host,address,_) = hop.clone(); table.rows.push(row([host,address])) }
+    table.render(rect(a.x+1,a.y+2,sub(a.w,2),sub(a.h,3)),mut b,mut state)
+    slim_scroll(mut b,rect(a.x,a.y+3,a.w+1,sub(a.h,4)),hops.len(),i,0,true)
+    let ping = ping_samples()
+    b.label(rows[1].row(0),"Pulse",.Center,Style {})
+    let spark = Sparkline { style: fg(cream()) }
+    for j in 0..ping.len() { spark.data.push(SparklineBar { value: .Some(ping[(i+j)%ping.len()]) }) }
+    spark.render(rect(a.x,rows[1].y+1,a.w,sub(rows[1].h,1)),mut b)
+    let right = cols[1]
+    let map = Canvas.new(rect(right.x+1,right.y+1,sub(right.w,1),sub(right.h,1)),Bounds { left: -10.0,right: 33.0,bottom: 36.0,top: 59.0 },.HalfBlock)
+    map.world(true,muted())
+    for j in 0..i {
+        let (_,_,prev) = hops[j].clone()
+        let (_,_,next) = hops[j+1].clone()
+        map.segment(prev,next,scarlet(),.None)
+    }
+    if i+1 < hops.len() {
+        let (_,_,start) = hops[i].clone()
+        let (_,_,end) = hops[i+1].clone()
+        map.segment(start,end,cream(),.None)
+        map.dot(start,peach())
+        map.dot(end,coral())
+    }
+    map.finish(mut b)
+}
+priv fn forecast_page(mut b: Buffer,r: Rect,i: u64,date: std.time.Date) {
+    let layout = split(r,.Vertical,[.Min(0),.Length(1),.Length(1)],0)
+    let cols = split(layout[0],.Horizontal,[.Length(23),.Min(0)],0)
+    let store = CalendarEventStore {}
+    store.add(date,Style { fg: coral(),add: BOLD })
+    let cal = cols[0]
+    Monthly { date,events: store,month_header: .Some(mods(BOLD)),weekdays: .Some(mods(ITALIC)) }.render(rect(cal.x,cal.y+2,cal.w,sub(cal.h,2)),mut b)
+    let columns = split(cols[1],.Horizontal,[.Length(29),.Min(0)],0)
+    let rows = split(columns[0],.Vertical,[.Length(14),.Min(0)],0)
+    let sky = columns[1].centered(20,10)
+    let art = night_sky()
+    for n in 0..art.len() {
+        b.label(sky.row(n),art[n],.Center,if n < 6 { fg(peach()) } else if n == 6 { demo_heading() } else { fg(cream()) })
+    }
+    let temps: Vec<u64> = [8,6,9,13,11,7,5]
+    let days = ["Sat","Sun","Mon","Tue","Wed","Thu","Fri"]
+    let bars = BarGroup {}
+    for n in 0..7 {
+        let v = temps[n]
+        let c = if v > 8 { scarlet() } else { peach() }
+        bars.bars.push(Bar { value: v,label: days[n].clone(),display: .Some(if v < 10 { " $v°" } else { "$v°" }),style: fg(c),
+            value_style: Style { fg: if v > 8 { cream() } else { ink() },bg: c,add: BOLD } })
+    }
+    BarChart { groups: [move bars],bar_width: 3 }.render(rows[0],mut b)
+    let bg = garnet()
+    let seasons = BarGroup { label: "Cloud cover",bars: [Bar { value: 85,display: .Some("Winter 85%") },Bar { value: 56,display: .Some("Spring 56%") },
+        Bar { value: 42,display: .Some("Summer 42%") },Bar { value: 73,display: .Some("Fall 73%"),value_style: mods(BOLD) }] }
+    let h = rows[1]
+    BarChart { groups: [seasons],direction: .Horizontal,bar_style: fg(bg),value_style: Style { fg: cream(),bg } }.render(rect(h.x,h.y+2,h.w,sub(h.h,2)),mut b)
+    let percent = min(100,i*3)
+    let tone = hue(15.0+percent.to_f32()*0.15)
+    let label = if percent == 100 { "100% chance of bats!" } else { "Chance of bats  $percent%" }
+    LineGauge { ratio: percent.to_f64()/100.0,label: .Some(line(label)),full: "━",empty: "━",style: fg(peach()),
+        filled: fg(hue_value(tone,1.0)),unfilled: fg(hue_value(tone,0.5)) }.render(layout[2],mut b)
+}
+priv fn drip(mut b: Buffer,tick: u64) {
+    let a = b.area
+    if tick == 0 || a.h < 4 || a.w == 0 { return }
+    let t = min(800,tick).to_f64()
+    let count = min(a.area()*50,(t*t*t*t*500.0/(450.0*450.0*450.0)).to_u64())
+    let seed: u64 = 10
+    for _ in 0..count {
+        seed = (seed*48271)%2147483647
+        let x = seed%a.w
+        seed = (seed*48271)%2147483647
+        let y = 1+seed%(a.h-3)
+        if seed%100 == 0 { b.cells[a.w+x] = Cell {} }
+        else { b.cells[(y+1)*a.w+x] = b.cells[y*a.w+x].clone() }
+    }
+    if tick <= 180 { return }
+    let logo_text = text(destroy_logo())
+    let r = a.centered(logo_text.width(),logo_text.height())
+    let mix = min(tick-180,480)
+    for y in 0..r.h {
+        let line_data = logo_text.lines[y].spans[0].content
+        let j: u64 = 0
+        for x in 0..r.w {
+            if j >= line_data.len() { break }
+            let end = std.text.next_grapheme(line_data,j)
+            let idx = b.index(r.x+x,r.y+y)
+            let bg = b.cells[idx].style.bg
+            let (red,g,blue) = match bg { .Rgb(u,v,w) => (u.to_u64(),v.to_u64(),w.to_u64()),_ => (0u64,0u64,0u64) }
+            let col = Color.Rgb((red+(255-red)*mix/480).to_u8(),(g+(255-g)*mix/480).to_u8(),(blue+(255-blue)*mix/480).to_u8())
+            b.set(r.x+x,r.y+y,line_data[j..end].clone(),fg(col))
+            j = end
+        }
+    }
+}

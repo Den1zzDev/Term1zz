@@ -1,0 +1,317 @@
+namespace term1zz
+
+test "catalog items integrity and categories" {
+    let cats = all_categories()
+    assert cats.len() == 7
+    let items = catalog_items()
+    assert items.len() == 49
+    let seen = Set.new()
+    let theme_count: u64 = 0
+    for it in items {
+        assert !it.id.is_empty()
+        assert !seen.contains(it.id)
+        let _ = seen.insert(it.id.clone())
+        assert !it.name.is_empty()
+        assert !it.description.is_empty()
+        if it.category == .Themes {
+            theme_count += 1
+        }
+    }
+    assert theme_count == 4
+}
+
+test "nerdfonts fallback, moss exclusions, and strict hook scripts" {
+    let items = catalog_items()
+    let found_nf = false
+    let found_fisher = false
+    for it in items {
+        if it.id == "nerdfonts" {
+            found_nf = true
+            assert it.custom_script_fallback
+            assert !it.custom_script.is_empty()
+            assert !it.custom_script.contains(r#"2>/dev/null || true"#)
+            assert it.package_for(.Pacman).is_some()
+            assert it.package_for(.Brew).is_some()
+        }
+        if it.id == "navi" || it.id == "xh" {
+            assert it.package_for(.Moss).is_none()
+        }
+        if it.id == "fisher" {
+            found_fisher = true
+            assert !it.custom_script.is_empty()
+            assert it.custom_script.contains("curl -fsSL")
+            assert !it.custom_script.contains("|| true")
+        }
+    }
+    assert found_nf && found_fisher
+}
+
+test "install command generation across package managers" {
+    let pkgs: Vec<str> = ["git", "curl"]
+
+    let arch = DistroInfo { pm: .Pacman, escalator: .Sudo, is_root: false }
+    assert std.text.join(arch.install_command(pkgs), " ") == "sudo pacman -S --needed --noconfirm git curl"
+
+    let arch_root = DistroInfo { pm: .Pacman, escalator: .Sudo, is_root: true }
+    assert std.text.join(arch_root.install_command(pkgs), " ") == "pacman -S --needed --noconfirm git curl"
+
+    let moss = DistroInfo { pm: .Moss, escalator: .Run0, is_root: false }
+    assert std.text.join(moss.install_command(pkgs), " ") == "run0 --background= moss install -y git curl"
+
+    let brew = DistroInfo { pm: .Brew, escalator: .Sudo, is_root: false, brew_bin: "/opt/homebrew/bin/brew" }
+    assert std.text.join(brew.install_command(pkgs), " ") == "/opt/homebrew/bin/brew install git curl"
+
+    let brew_cask = DistroInfo { pm: .Brew }
+    let cask_pkgs: Vec<str> = ["--cask ghostty"]
+    assert std.text.join(brew_cask.install_command(cask_pkgs), " ") == "brew install --cask ghostty"
+
+    let apt = DistroInfo { pm: .Apt, escalator: .Sudo }
+    assert std.text.join(apt.install_command(pkgs), " ") == "sudo apt-get install -y git curl"
+
+    let dnf = DistroInfo { pm: .Dnf, escalator: .Sudo }
+    assert std.text.join(dnf.install_command(pkgs), " ") == "sudo dnf install -y git curl"
+
+    let apk = DistroInfo { pm: .Apk, escalator: .Doas }
+    assert std.text.join(apk.install_command(pkgs), " ") == "doas apk add git curl"
+
+    let zyp = DistroInfo { pm: .Zypper, escalator: .Sudo }
+    assert std.text.join(zyp.install_command(pkgs), " ") == "sudo zypper --non-interactive install git curl"
+
+    let xbps = DistroInfo { pm: .Xbps, escalator: .Sudo }
+    assert std.text.join(xbps.install_command(pkgs), " ") == "sudo xbps-install -y git curl"
+}
+
+test "parse os-release text" {
+    let info = DistroInfo {}
+    parse_os_release_text("ID=\"Arch\"\nPRETTY_NAME=\"Arch Linux\"\n# comment\n", mut info)
+    assert info.distro_id == "arch"
+    assert info.distro_name == "Arch Linux"
+    assert info.format_summary().contains("Package manager:")
+}
+
+test "theme precedence, missing-package warning, and custom script fallback" {
+    let stow_cache: Map<str, Vec<PlanItem>> = Map.new()
+    stow_cache.insert("ghostty", [PlanItem {
+        source_path: "/stow/ghostty/.config/ghostty/config"
+        target_path: "/home/u/.config/ghostty/config"
+        action: .Link
+    }])
+    stow_cache.insert("theme-catppuccin", [PlanItem {
+        source_path: "/stow/theme-catppuccin/.config/ghostty/config"
+        target_path: "/home/u/.config/ghostty/config"
+        action: .Link
+    }])
+
+    let d_arch = DistroInfo { pm: .Pacman, distro_id: "arch" }
+    let ghostty = Item {
+        id: "ghostty", name: "Ghostty", description: "term",
+        category: .Terminals, stow_package: "ghostty",
+    }
+    let catppuccin = Item {
+        id: "theme-catppuccin", name: "Catppuccin Preset", description: "theme",
+        category: .Themes, stow_package: "theme-catppuccin",
+    }
+    let plan = build_plan_from_cache(
+        d_arch,
+        stow_cache,
+        [Selection { item: ghostty.clone(), mode: .ConfigOnly }, Selection { item: catppuccin, mode: .ConfigOnly }],
+        PlanOptions { run_mode: .DryRun, conflict: .KeepExisting },
+    )
+    assert plan.active_theme_name == "Catppuccin Preset"
+    assert plan.config_plan.len() == 1
+    assert plan.config_plan[0].source_path == "/stow/theme-catppuccin/.config/ghostty/config"
+
+    // Config-carrying tool without a package on Apt still emits a warning
+    let d_apt = DistroInfo { pm: .Apt, distro_id: "ubuntu" }
+    let p_warn = build_plan_from_cache(
+        d_apt,
+        Map.new(),
+        [Selection { item: ghostty, mode: .Both }],
+        PlanOptions { run_mode: .DryRun, conflict: .KeepExisting },
+    )
+    assert p_warn.warnings.len() >= 1
+    assert p_warn.warnings[0].contains("no native package for apt")
+
+    let nf = Item {
+        id: "nerdfonts", name: "JetBrainsMono Nerd Font", description: "font",
+        category: .Terminals,
+        packages: PackageMap { pacman: "ttf-jetbrains-mono-nerd" },
+        custom_script: "curl font", custom_script_fallback: true,
+    }
+    let p_arch = build_plan_from_cache(d_arch, Map.new(), [Selection { item: nf.clone(), mode: .Both }], PlanOptions { run_mode: .DryRun, conflict: .KeepExisting })
+    assert p_arch.packages_to_pm.len() == 1
+    assert p_arch.custom_scripts.is_empty()
+
+    let d_moss = DistroInfo { pm: .Moss, distro_id: "aerynos" }
+    let p_moss = build_plan_from_cache(d_moss, Map.new(), [Selection { item: nf, mode: .Both }], PlanOptions { run_mode: .DryRun, conflict: .KeepExisting })
+    assert p_moss.packages_to_pm.is_empty()
+    assert p_moss.custom_scripts.len() == 1
+}
+
+test "tui renders selecting and reviewing views with matching policy labels" {
+    let d = DistroInfo {
+        os: "linux", arch: "x86_64", distro_id: "arch",
+        distro_name: "Arch Linux", pm: .Pacman, escalator: .Sudo,
+    }
+    let opts = AppOptions { run_mode: .DryRun, conflict: .KeepExisting, blood_ui: true }
+    let app = Term1zzApp.new(d, "/home/u/.local/state/term1zz/backups/test", "theme-blood", opts, Map.new(), [])
+    let term = batatui.Terminal {}
+    let area = batatui.rect(0, 0, 100, 26)
+    let f = term.frame(area)
+    app.render_to(mut f.buffer)
+    let plain = f.buffer.plain()
+    assert plain.contains("term1zz  0.3.0")
+    assert plain.contains("Fish Shell")
+    assert plain.contains("keep existing")
+    assert plain.contains("dry-run")
+
+    // Reviewing with default KeepExisting must show "o keep existing" (not inverted!)
+    let _ = app.on_event(.Key("\r"), area)
+    assert app.state == .Reviewing
+    let f_keep = term.frame(area)
+    app.render_to(mut f_keep.buffer)
+    let rev_keep = f_keep.buffer.plain()
+    assert rev_keep.contains("Plan review")
+    assert rev_keep.contains("o keep existing")
+
+    // Toggle overwrite in reviewing view -> must show "o overwrite"
+    let _ = app.on_event(.Key("o"), area)
+    assert app.conflict == .BackupAndReplace
+    let f_ow = term.frame(area)
+    app.render_to(mut f_ow.buffer)
+    let rev_ow = f_ow.buffer.plain()
+    assert rev_ow.contains("o overwrite")
+
+    // Go back, navigate to Themes via '6'
+    let _ = app.on_event(.Key("b"), area)
+    let _ = app.on_event(.Key("6"), area)
+    assert app.active_cat_idx == 5
+}
+
+test "config manager plan, apply, theme update, safe restore, and unlink pruning" {
+    provide { std.sys.Host, std.os.Libc } {
+        let base = "/tmp/term1zz-cfg-test-${std.sys.Clock.wall().ns}"
+        defer {
+            std.sys.Fs.remove_tree(base) catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("test cleanup failed: ${path}")
+                }
+            }
+        }
+
+        let stow_dir = std.path.join(base, "stow")
+        let home_dir = std.path.join(base, "home")
+        let pkg_dir = std.path.join(stow_dir, "mypkg/.config/app")
+        let theme_dir = std.path.join(stow_dir, "theme-blood/.config/app")
+        let target = std.path.join(home_dir, ".config/app/config.toml")
+        let src_file = std.path.join(pkg_dir, "config.toml")
+        let theme_file = std.path.join(theme_dir, "config.toml")
+        let mgr = ConfigManager.new(stow_dir, home_dir, .Apply, std.sys.Clock.wall())
+
+        let res: Result<str, std.sys.IoError> = try {
+            std.sys.Fs.make_dir_all(pkg_dir)?
+            std.sys.Fs.make_dir_all(theme_dir)?
+            std.sys.write_text(src_file, "theme = \"base\"\n")?
+            std.sys.write_text(theme_file, "theme = \"blood\"\n")?
+
+            let p1 = mgr.plan_package("mypkg")?
+            assert p1.len() == 1 && p1[0].action == .Link
+
+            mgr.apply(p1)?
+            let st = std.sys.Fs.lstat(target)?
+            assert st.kind == .Symlink
+
+            // Second plan must be idempotent Skip
+            let p2 = mgr.plan_package("mypkg")?
+            assert p2.len() == 1 && p2[0].action == .Skip
+
+            // Theme override on an existing Term1zz symlink produces Update even in KeepExisting mode
+            let p_theme = mgr.plan_package("theme-blood")?
+            assert p_theme.len() == 1 && p_theme[0].action == .Update
+            mgr.apply(p_theme)?
+            assert std.sys.Fs.read_link(target)? == std.sys.Fs.resolve(theme_file)?
+
+            // Replace with regular file: rice-safe default MUST KEEP it untouched
+            std.sys.Fs.remove(target)?
+            std.sys.write_text(target, "old = true\n")?
+            let p_safe = mgr.plan_package("mypkg")?
+            assert p_safe.len() == 1 && p_safe[0].action == .Keep
+            mgr.apply(p_safe)?
+            let kept_txt = std.sys.Fs.read_text(target) catch {
+                std.sys.IoError { path, .. } => { fail std.sys.IoError { kind: .Other { code: 3 }, path: path } }
+                std.Malformed { .. } => { fail std.sys.IoError { kind: .Other { code: 4 }, path: "malformed kept utf8" } }
+            }
+            assert kept_txt == "old = true\n"
+
+            // Explicit overwrite backs up original + writes manifest.tsv
+            let ow_mgr = ConfigManager { conflict: .BackupAndReplace, ..mgr.clone() }
+            let p3 = ow_mgr.plan_package("mypkg")?
+            assert p3.len() == 1 && p3[0].action == .Backup
+            ow_mgr.apply(p3)?
+            let bkp_txt = std.sys.Fs.read_text(p3[0].backup_path) catch {
+                std.sys.IoError { path, .. } => { fail std.sys.IoError { kind: .Other { code: 1 }, path: path } }
+                std.Malformed { .. } => { fail std.sys.IoError { kind: .Other { code: 2 }, path: "malformed backup utf8" } }
+            }
+            assert bkp_txt == "old = true\n"
+
+            // Restore with missing backup must fail WITHOUT deleting existing target
+            let bad_dir = std.path.join(base, "bad-bkp")
+            std.sys.Fs.make_dir_all(bad_dir)?
+            std.sys.write_text(std.path.join(bad_dir, "manifest.tsv"), "${bad_dir}/missing\t${target}\n")?
+            let bad_res: Result<u64, std.sys.IoError> = try { restore_backup(bad_dir, ow_mgr.state_file, .Apply)? }
+            assert bad_res is .Err(_)
+            assert std.sys.Fs.exists(target)?
+
+            // Native status reports LINKED
+            let st_list = ow_mgr.status()?
+            assert st_list.len() == 1 && st_list[0].status == .Linked
+
+            // Restore reconciles state.tsv and restores original file byte-for-byte
+            let restored = restore_backup(ow_mgr.backup_dir, ow_mgr.state_file, .Apply)?
+            assert restored == 1
+            assert ow_mgr.status()?.is_empty()
+            let restored_txt = std.sys.Fs.read_text(target) catch {
+                std.sys.IoError { path, .. } => { fail std.sys.IoError { kind: .Other { code: 5 }, path: path } }
+                std.Malformed { .. } => { fail std.sys.IoError { kind: .Other { code: 6 }, path: "malformed restored utf8" } }
+            }
+            assert restored_txt == "old = true\n"
+
+            // Missing-only state entries are pruned on unlink
+            std.sys.write_text(ow_mgr.state_file, "${home_dir}/.config/gone\t${src_file}\n")?
+            let (removed_m, kept_m) = ow_mgr.unlink()?
+            assert removed_m == 0 && kept_m == 0
+            assert ow_mgr.status()?.is_empty()
+
+            restored_txt
+        }
+        assert res is .Ok(txt) && txt == "old = true\n"
+    }
+}
+
+test "plan execute emits warnings in dry run and captures hook stderr" {
+    provide { std.sys.Host, std.os.Libc } {
+        let d = DistroInfo { pm: .Apt, distro_id: "ubuntu" }
+        let mgr = ConfigManager.new("/nonexistent/dotfiles", "/tmp/term1zz-nohome", .DryRun, std.sys.Clock.wall())
+        let plan = Plan {
+            distro_info: d.clone()
+            warnings: ["missing pkg warning"]
+            run_mode: .DryRun
+        }
+        let dry_logs = []
+        let dry_res: Result<(), std.sys.IoError> = try { plan.execute(mgr, mut dry_logs)? }
+        assert dry_res is .Ok(_)
+        assert dry_logs.len() >= 1 && dry_logs[0].contains("missing pkg warning")
+
+        let hook_plan = Plan {
+            distro_info: d
+            custom_scripts: [ScriptAction { name: "failhook", script: "echo hook-err >&2; exit 2" }]
+            run_mode: .Apply
+        }
+        let hook_logs = []
+        let hook_res: Result<(), std.sys.IoError> = try { hook_plan.execute(mgr, mut hook_logs)? }
+        assert hook_res is .Ok(_)
+        let joined = std.text.join(hook_logs, "\n")
+        assert joined.contains("hook-err")
+        assert joined.contains("completed with 1 hook warning(s)")
+    }
+}
